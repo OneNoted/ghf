@@ -1,7 +1,5 @@
 namespace ghf
 
-priv const SCHEMA: u64 = 2
-
 @derive(std.Json)
 priv struct UselessJson {
     path: str
@@ -44,7 +42,6 @@ priv struct NotCountedJson {
 
 @derive(std.Json)
 priv struct NowJson {
-    schema: u64
     source: str
     commit: Option<str>
     lines: LinesJson
@@ -70,7 +67,6 @@ priv struct FileChangeJson {
 
 @derive(std.Json)
 priv struct ChangeJson {
-    schema: u64
     source: str
     commits: Option<str>
     added: LinesJson
@@ -104,7 +100,6 @@ priv fn lines_json(c: Counts) -> LinesJson {
 
 pub fn now_json(h: Heading, reports: Vec<FileReport>, survey: Survey) -> str {
     let text = std.json.encode(NowJson {
-        schema: SCHEMA,
         source: h.title.clone(),
         commit: h.commit.clone(),
         lines: lines_json(sum_of(reports)),
@@ -119,7 +114,6 @@ pub fn now_json(h: Heading, reports: Vec<FileReport>, survey: Survey) -> str {
 
 pub fn change_json(h: Heading, change: Change) -> str {
     let text = std.json.encode(ChangeJson {
-        schema: SCHEMA,
         source: h.title.clone(),
         commits: h.commit.clone(),
         added: lines_json(change.lines.added),

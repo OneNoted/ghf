@@ -4,4 +4,4 @@ run = ["blood check", "blood lint", "blood test"]
 
 [tasks.release]
 description = "Build the optimized binary"
-run = "BLOOD_CPU=generic BLOOD_NO_RELR=1 blood build ghf.main -o ghf"
+run = "blood build ghf.main -o ghf --opt 3 --lto thin"

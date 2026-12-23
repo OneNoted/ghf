@@ -131,3 +131,16 @@ pub fn main() -> u8 {
         }
     }
 }
+
+test "every example in the help text works" {
+    let shown: u64 = 0
+    for line in AFTER_HELP.split("\n") {
+        if !line.starts_with("  ghf ") { continue }
+        let example = line[6..line.find_from("   ", 6)?].clone()
+        let args = example.split(" ")
+        let c = cli.Command.decode<Cli>(cli.matches(command_spec(), args)?, cli.ROOT_CMD)?
+        let _ = read_view(c, .Now)?
+        shown += 1
+    }
+    assert shown == 5
+}

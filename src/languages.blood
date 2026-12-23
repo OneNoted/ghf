@@ -1,6 +1,5 @@
 namespace ghf
 
-// Names and extensions: https://github.com/github-linguist/linguist/blob/main/lib/linguist/languages.yml
 pub const LANGUAGES: [Language; 761] = [
     Language { name: "1C Enterprise", color: 0x814CCC, extensions: "bsl os" },
     Language { name: "2-Dimensional Array", kind: .Data, color: 0x38761D, extensions: "2da" },

@@ -14,7 +14,7 @@ pub fn literal_end(text: [u8], at: u64, strings: Strings) -> Option<u64> {
         .Python => python(text, at)
         .Rust => rust(text, at)
         .Blood => blood(text, at)
-        .Script => if text[at] == '`' { .Some(template_end(text, at + 1)) } else { closed(text, at) }
+        .Script => if text[at] == '`' { .Some(template_end(text, at + 1)) } else { quoted_on_one_line(text, at) }
         .Cpp => cpp(text, at)
         .CSharp => csharp(text, at)
         .Swift => swift(text, at)
@@ -53,8 +53,7 @@ priv fn quoted(text: [u8], at: u64) -> Option<u64> {
     .Some(escaped_end(text, at + 1, c, .Ends))
 }
 
-// A quote in JSX text is not a string, so it has to close on its own line: https://react.dev/learn/writing-markup-with-jsx
-priv fn closed(text: [u8], at: u64) -> Option<u64> {
+priv fn quoted_on_one_line(text: [u8], at: u64) -> Option<u64> {
     let end = quoted(text, at)?
     if end > at + 1 && text[end - 1] == text[at] { .Some(end) } else { .None }
 }

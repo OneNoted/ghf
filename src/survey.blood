@@ -34,7 +34,7 @@ pub struct Survey {
 
 pub fn FileReport.read(languages: Languages, attributes: Attributes, path: str, text: [u8]) -> Option<FileReport> {
     let language = languages.detect(path, text)?
-    let place = Place.of_file(path, language.kind(), attributes.claims_for(path), text)
+    let place = Place.of_file(path, language.kind(), attributes.overrides_for(path), text)
     let report = FileReport { path: path.clone(), language, place, lines: 0, counts: Counts {}, marks: [], routines: [] }
     let .Some(part) = place.part() else {
         report.lines = filled_lines(text)

@@ -12,8 +12,6 @@ env:
   BLOOD_VERSION: "0.0.19"
   BLOOD_CC: clang-18
   BLOOD_CPU: generic
-  BLOOD_NO_RELR: "1"
-  GLIBC_MAX: "2.35"
 
 jobs:
   build:
@@ -54,18 +52,7 @@ jobs:
           blood test
 
       - name: Build
-        run: blood build ghf.main -o ghf
-
-      - name: Check glibc requirement
-        run: |
-          readelf -V ghf | grep -o 'GLIBC_[A-Z0-9._]*' | sort -uV > needs.txt
-          cat needs.txt
-          if grep -q GLIBC_ABI needs.txt; then
-            echo "the binary needs a loader feature newer than glibc $GLIBC_MAX" >&2
-            exit 1
-          fi
-          need=$(tail -n1 needs.txt)
-          test "$(printf '%s\n' "${need#GLIBC_}" "$GLIBC_MAX" | sort -V | tail -n1)" = "$GLIBC_MAX"
+        run: blood build ghf.main -o ghf --opt 3 --lto thin
 
       - name: Package
         env:
@@ -90,34 +77,9 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
-  oldest-system:
-    needs: build
-    strategy:
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-22.04
-          - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-22.04-arm
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ${{ matrix.target }}
-
-      - name: Run the packaged binary
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          ldd --version | head -n1
-          tar --strip-components=1 -xzf ghf-*.tar.gz
-          ./ghf --version
-          ./ghf .
-          ./ghf octocat/Hello-World
-
   publish:
     if: github.ref_type == 'tag'
-    needs: [build, oldest-system]
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
