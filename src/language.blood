@@ -109,9 +109,10 @@ pub fn Languages.new() -> Languages {
     let all = Languages { extensions: Map.new(), filenames: Map.new(), interpreters: Map.new() }
     for raw in 0..LANGUAGES.len() {
         let id = LanguageId { raw }
-        add_words(mut all.extensions, LANGUAGES[raw].extensions, id)
-        add_words(mut all.filenames, LANGUAGES[raw].filenames, id)
-        add_words(mut all.interpreters, LANGUAGES[raw].interpreters, id)
+        let row: view Language = LANGUAGES[raw]
+        add_words(mut all.extensions, row.extensions, id)
+        add_words(mut all.filenames, row.filenames, id)
+        add_words(mut all.interpreters, row.interpreters, id)
     }
     all
 }
@@ -136,11 +137,8 @@ pub fn Languages.detect(all: Languages, path: str, head: [u8]) -> Option<Languag
 
 priv const DOC_NAMES: str = "readme changelog changes history news contributing license licence unlicense copying authors contributors notice maintainers"
 
-pub fn is_doc_name(name: str) -> bool {
-    for each in DOC_NAMES.split(" ") {
-        if name == each || (name.starts_with(each) && name.byte(each.len()) == '-') { return true }
-    }
-    false
+pub fn is_doc_name(name: [u8]) -> bool {
+    any_word(DOC_NAMES) { each => matches_at(name, 0, each) && (name.len() == each.len() || name[each.len()] == '-') }
 }
 
 pub const SHEBANG_BYTES: u64 = 256

@@ -40,10 +40,12 @@ pub fn FileReport.read(languages: Languages, path: str, bytes: [u8]) -> Option<F
 priv fn report_on(path: str, language: LanguageId, text: [u8]) -> FileReport {
     let place = Place.of_path(path, language.kind())
     if !(place is .Docs | .Data) && is_generated(text) { place = .Vendored }
+    let report = FileReport { path: path.clone(), language, place, lines: 0, counts: Counts {}, marks: [], routines: [] }
+    let .Some(part) = place.part() else {
+        report.lines = filled_lines(text)
+        return report
+    }
     let source = lex(text, language)
-    let lines = source.lines.count { line => !(line is .Blank) }
-    let report = FileReport { path: path.clone(), language, place, lines, counts: Counts {}, marks: [], routines: [] }
-    let part = place.part() ?? return report
     let comments: Part = if language.kind() is .Prose | .Text { .Docs } else { .Comments }
     report.marks = [if line is .Code { .Some(part) } else if line is .Comment { .Some(comments) } else { .None } for line in source.lines]
     if place is .Code | .Tests { report.routines = outline(text, move source, language.tests(), path) }
@@ -56,6 +58,7 @@ priv fn report_on(path: str, language: LanguageId, text: [u8]) -> FileReport {
     for mark in report.marks {
         if mark is .Some(found) { report.counts.count(found) }
     }
+    report.lines = report.counts.total()
     report
 }
 

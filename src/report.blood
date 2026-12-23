@@ -2,8 +2,8 @@ namespace ghf
 
 pub struct Heading {
     pub title: str
-    pub detail: str
-    pub commit: str
+    pub detail: Option<str>
+    pub commit: Option<str>
 }
 
 priv const BAR_WIDTH: u64 = 60
@@ -13,8 +13,8 @@ priv const LISTED_FILES: u64 = 8
 priv fn heading(screen: Screen, h: Heading) -> str {
     let title = keep_end(clean(h.title), std.num.max(screen.width, 20) - 1)
     let parts: Vec<(str, str)> = [(title.clone(), screen.bold(title))]
-    if !h.detail.is_empty() { parts.push((clean(h.detail), clean(h.detail))) }
-    if !h.commit.is_empty() { parts.push((h.commit.clone(), screen.faint(h.commit))) }
+    if h.detail is .Some(detail) { parts.push((clean(detail), clean(detail))) }
+    if h.commit is .Some(commit) { parts.push((commit.clone(), screen.faint(commit))) }
     "${flow(screen, parts, "  ")}\n"
 }
 
@@ -28,15 +28,7 @@ pub fn Reason.label(r: Reason) -> str {
     }
 }
 
-priv fn Reason.order(r: Reason) -> u64 {
-    match r {
-        .NeverRuns => 0
-        .Empty => 1
-        .AlwaysPasses => 2
-        .AssertsNothing => 3
-        .CopyOf { .. } => 4
-    }
-}
+priv const REASON_LABELS: [str; 5] = ["never run", "empty", "always pass", "assert nothing", "copies"]
 
 @derive(Copy)
 pub struct LanguageTotal {
@@ -159,17 +151,16 @@ priv fn useless_summary(screen: Screen, survey: Survey) -> str {
     if survey.tests == 0 { return " No tests found.\n\n" }
     if survey.useless.is_empty() { return " None of the ${counted(survey.tests, "test", "tests")} look useless\n\n" }
     let out = " ${screen.bold(screen.yellow(grouped(survey.useless.len())))} of ${counted(survey.tests, "test looks", "tests look")} useless\n"
-    for order in 0..5 {
-        let first: Option<u64> = .None
+    for label in REASON_LABELS {
         let count: u64 = 0
-        for i in 0..survey.useless.len() {
-            if survey.useless[i].reason.order() != order { continue }
+        let example: Option<str> = .None
+        for each in survey.useless {
+            if each.reason.label() != label { continue }
             count += 1
-            if first is .None { first = .Some(i) }
+            if example is .None { example = .Some("${each.path}:${each.line}") }
         }
-        let .Some(i) = first else { continue }
-        let place = keep_end(clean("${survey.useless[i].path}:${survey.useless[i].line}"), std.num.max(screen.width, 38) - 27)
-        out.push(" ${pad_left(grouped(count), 6)}  ${pad_right(survey.useless[i].reason.label(), 14)}  ${screen.faint(place)}\n")
+        let place = example ?? continue
+        out.push(" ${pad_left(grouped(count), 6)}  ${pad_right(label, 14)}  ${screen.faint(keep_end(clean(place), std.num.max(screen.width, 38) - 27))}\n")
     }
     out.push("\n")
     out
@@ -189,10 +180,10 @@ priv fn left_out(screen: Screen, reports: Vec<FileReport>) -> str {
 pub fn render_useless(screen: Screen, h: Heading, survey: Survey) -> str {
     let out = heading(screen, h)
     out.push(" ${counted(survey.useless.len(), "test looks", "tests look")} useless, out of ${grouped(survey.tests)}\n")
-    for order in 0..5 {
-        let found = [each.clone() for each in survey.useless if each.reason.order() == order]
+    for label in REASON_LABELS {
+        let found = [each.clone() for each in survey.useless if each.reason.label() == label]
         if found.is_empty() { continue }
-        out.push("\n ${screen.bold(found[0].reason.label())}  ${screen.faint(grouped(found.len()))}\n")
+        out.push("\n ${screen.bold(label)}  ${screen.faint(grouped(found.len()))}\n")
         for each in found { out.push(useless_line(screen, each)) }
     }
     out

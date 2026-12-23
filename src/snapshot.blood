@@ -135,14 +135,25 @@ pub fn read_archive(languages: Languages, path: str) -> Snapshot needs { std.sys
     unpacker.finish(languages)?
 }
 
-pub fn read_folder(languages: Languages, path: str) -> Snapshot needs { std.sys.Fs } {
+priv fn read_source(path: str, name: str) -> Option<SourceFile> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_FILE_BYTES) ?? return .None
+    .Some(SourceFile { path: name.clone(), bytes: move bytes })
+}
+
+pub fn read_folder(languages: Languages, path: str) -> Snapshot needs { std.sys.Fs, std.tasks.Tasks } {
     let options = walk.Options { hidden: true, sorted: false, ..walk.Options.new([path.clone()]) }
     let walker = walk.Walk.new(options)
-    let snapshot = Snapshot {}
+    let found: Vec<(str, str)> = []
     while walker.next() is .Some(entry) {
-        if !(entry.kind is .File) || !is_countable(languages, entry.rel) { continue }
-        let bytes = std.sys.Fs.read_regular_bounded(entry.path, MAX_FILE_BYTES) ?? continue
-        snapshot.files.push(SourceFile { path: entry.rel.clone(), bytes: move bytes })
+        if entry.kind is .File && is_countable(languages, entry.rel) { found.push((entry.path.clone(), entry.rel.clone())) }
+    }
+    let read = std.tasks.par_map_dynamic(found, 8) { each =>
+        let (from, name) = each
+        read_source(from, name)
+    }
+    let snapshot = Snapshot {}
+    for each in move read {
+        if move each is .Some(file) { snapshot.files.push(move file) }
     }
     snapshot
 }

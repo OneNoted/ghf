@@ -32,17 +32,20 @@ priv fn read_view(c: Cli, found: View) -> View fails { Error } {
     }
 }
 
-priv fn short(commit: str) -> str { if commit.len() > 12 { commit[..12].clone() } else { commit.clone() } }
+priv fn Commit.short_id(c: Commit) -> Option<str> {
+    let id = c.id?
+    .Some(id[..std.num.min(id.len(), 12)].clone())
+}
 
-priv fn load(languages: Languages, target: Target, names: Vec<str>) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Error } {
+priv fn load(languages: Languages, target: Target, names: Vec<str>) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks } fails { Error } {
     match target {
         .Github { repo } => read_github(languages, repo, if names.is_empty() { ["HEAD"] } else { names.clone() })?
         .Folder { path } => {
-            if names.is_empty() { [Commit { id: "", snapshot: read_folder(languages, path) }] } else { read_local(languages, path, names)? }
+            if names.is_empty() { [Commit { id: .None, snapshot: read_folder(languages, path) }] } else { read_local(languages, path, names)? }
         }
         .Archive { path } => {
             if !names.is_empty() { fail Error { message: "$path has no history to look through" } }
-            [Commit { id: "", snapshot: read_archive(languages, path)? }]
+            [Commit { id: .None, snapshot: read_archive(languages, path)? }]
         }
     }
 }
@@ -66,20 +69,20 @@ priv fn run(c: Cli, screen: Screen) -> str needs { std.sys.Fs, std.sys.Env, std.
     let title = title_of(target)
     if view is .Between { from, to } {
         let commits = load(languages, target, [from.clone(), to.clone()])?
-        let range = "${short(commits[0].id)}..${short(commits[1].id)}"
+        let range = "${commits[0].short_id() ?? from}..${commits[1].short_id() ?? to}"
         let after = (commits.pop() ?? fail Error { message: "nothing to compare" }).read_reports(languages)
         let before = (commits.pop() ?? fail Error { message: "nothing to compare" }).read_reports(languages)
         let change = Change.between(before, after)
         let detail = if c.last is .Some(count) { "last ${counted(count, "commit", "commits")}" } else { "$from to $to" }
-        let h = Heading { title, detail, commit: range }
+        let h = Heading { title, detail: .Some(detail), commit: .Some(range) }
         return if c.json { change_json(h, change) } else { render_change(screen, h, change, c.files) }
     }
     let name: Option<str> = if view is .At(at) { .Some(at.clone()) } else { .None }
     let commits = load(languages, target, if name is .Some(at) { [at.clone()] } else { [] })?
-    let commit = short(commits[0].id)
+    let commit = commits[0].short_id()
     let reports = commits[0].snapshot.read_all(languages)
     let survey = Survey.of(reports)
-    let h = Heading { title, detail: name ?? "", commit }
+    let h = Heading { title, detail: name, commit }
     if c.json { return now_json(h, reports, survey) }
     if c.tests { return render_useless(screen, h, survey) }
     if c.files { return render_files(screen, h, reports) }

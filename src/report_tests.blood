@@ -26,7 +26,7 @@ priv fn sample() -> Reading {
 
 test "the report leads with code, tests and useless tests" {
     let reading = sample()
-    let h = Heading { title: "a/b", detail: "v1", commit: "abc" }
+    let h = Heading { title: "a/b", detail: .Some("v1"), commit: .Some("abc") }
     let text = render_now(Screen {}, h, reading.reports, Survey.of(reading.reports))
     assert text == """
          a/b  v1  abc
@@ -53,7 +53,7 @@ test "every report fits a narrow terminal" {
     let body = "fn a() void {}\ntest \"a\" {}\n"
     let old = read_files([(deep.clone(), "fn a() void {}\n")])
     let new = read_files([(deep, body), ("lib/b.swift", "func b() {}\n"), ("web/c.ts", "let c = 1\n"), ("d.go", "var d = 1\n")])
-    let h = Heading { title: "an-organisation-name/a-repository-with-a-long-name", detail: "last 20 commits", commit: "0123456789ab..0123456789ab" }
+    let h = Heading { title: "an-organisation-name/a-repository-with-a-long-name", detail: .Some("last 20 commits"), commit: .Some("0123456789ab..0123456789ab") }
     for width in [40u64, 60, 80] {
         let screen = Screen { width }
         let survey = Survey.of(new.reports)

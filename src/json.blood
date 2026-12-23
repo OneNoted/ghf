@@ -46,7 +46,7 @@ priv struct NotCountedJson {
 priv struct NowJson {
     schema: u64
     source: str
-    commit: str
+    commit: Option<str>
     lines: LinesJson
     not_counted: NotCountedJson
     test_cases: u64
@@ -72,7 +72,7 @@ priv struct FileChangeJson {
 priv struct ChangeJson {
     schema: u64
     source: str
-    commits: str
+    commits: Option<str>
     added: LinesJson
     removed: LinesJson
     test_cases: DeltaJson

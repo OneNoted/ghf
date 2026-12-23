@@ -16,8 +16,39 @@ pub fn matches_at(text: [u8], at: u64, pattern: [u8]) -> bool {
     true
 }
 
+pub fn matches_any_case(text: [u8], at: u64, lower: [u8]) -> bool {
+    if lower.len() > text.len() - at { return false }
+    for i in 0..lower.len() {
+        if std.text.ascii_lower(text[at + i]) != lower[i] { return false }
+    }
+    true
+}
+
 @inline
 pub fn is_one_of(c: u8, set: [u8]) -> bool { std.bytes.find_byte(set, 0, set.len(), c) < set.len() }
+
+pub fn any_word(list: [u8], accepts: |[u8]| -> bool) -> bool {
+    let from: u64 = 0
+    while from < list.len() {
+        let end = std.bytes.find_byte(list, from, list.len(), ' ')
+        if accepts(list[from..end]) { return true }
+        from = end + 1
+    }
+    false
+}
+
+pub fn has_word(list: [u8], word: [u8]) -> bool { any_word(list) { each => std.bytes.eq(each, word) } }
+
+pub fn filled_lines(text: [u8]) -> u64 {
+    let lines: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let end = line_end(text, at)
+        if skip_space(text, at) < end { lines += 1 }
+        at = end + 1
+    }
+    lines
+}
 
 pub fn line_end(text: [u8], from: u64) -> u64 { std.bytes.find_byte(text, from, text.len(), '\n') }
 

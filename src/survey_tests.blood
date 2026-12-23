@@ -128,9 +128,11 @@ test "a file cut off anywhere can still be read" {
     ]
     for each in samples {
         let (path, text) = each
-        for end in 0..=text.len() {
-            let report = FileReport.read(languages, path, text[..end]) ?? continue
-            assert Survey.of([report]).tests <= 2
+        for cut in 0..=text.len() {
+            for part in [text[..cut].clone(), text[cut..].clone()] {
+                let report = FileReport.read(languages, path, part) ?? continue
+                assert Survey.of([report]).tests <= 2
+            }
         }
     }
 }

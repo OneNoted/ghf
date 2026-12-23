@@ -1,7 +1,7 @@
 namespace ghf
 
 pub struct Commit {
-    pub id: str
+    pub id: Option<str>
     pub snapshot: Snapshot
 }
 
@@ -92,7 +92,7 @@ pub fn read_github(languages: Languages, repo: Repo, names: Vec<str>) -> Vec<Com
     defer history.remove()
     history.fetch(repo, ids, credential)?
     let commits: Vec<Commit> = []
-    for id in ids { commits.push(Commit { id: id.clone(), snapshot: history.read(languages, id, "")? }) }
+    for id in ids { commits.push(Commit { id: .Some(id.clone()), snapshot: history.read(languages, id, "")? }) }
     commits
 }
 
@@ -105,6 +105,6 @@ pub fn read_local(languages: Languages, folder: str, names: Vec<str>) -> Vec<Com
     defer history.remove()
     history.borrow(folder)?
     let commits: Vec<Commit> = []
-    for id in ids { commits.push(Commit { id: id.clone(), snapshot: history.read(languages, id, subfolder)? }) }
+    for id in ids { commits.push(Commit { id: .Some(id.clone()), snapshot: history.read(languages, id, subfolder)? }) }
     commits
 }
