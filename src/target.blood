@@ -38,7 +38,7 @@ pub fn parse_url(text: str) -> Option<(Repo, View)> fails { Error } {
             break
         }
     }
-    if rest.starts_with("www.github.com") { rest = rest[4..].clone() }
+    if rest.starts_with("www.github.com/") { rest = rest[4..].clone() }
     if !rest.starts_with("github.com/") && !rest.starts_with("github.com:") {
         if rest.len() < text.len() { fail Error { message: "$text is not a GitHub address" } }
         return .None
@@ -123,6 +123,7 @@ test "GitHub addresses name a repository and a view" {
     assert read_url("https://github.com/a/b/tree/fix-%2312") == "a/b at fix-#12"
     assert read_url("https://github.com/a/b/tree/a%20b") == "refused"
     assert read_url("www.example.com") == "not an address"
+    assert read_url("www.github.com-backup") == "not an address"
     assert read_url("https://github.com/a/b/issues") == "refused"
     assert read_url("https://gitlab.com/a/b") == "refused"
     assert read_url("a/b") == "not an address"

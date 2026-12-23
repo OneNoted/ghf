@@ -133,7 +133,13 @@ test "a Lua helper that checks counts for its tests" {
     }
 }
 
+test "a Java string cannot hold code" {
+    let text = "class ATest {\n  @Test void a() { String s = \"$${\"; assertTrue(b()); String t = \"}\"; }\n  @Test void c() {}\n}\n"
+    assert reasons("src/test/ATest.java", text) == [.Empty]
+}
+
 test "a digit separator does not hide the next test" {
+    assert reasons("test/a.cc", "TEST(A, First) { EXPECT_EQ(0x1.a'bcP0, n); }\nTEST(A, Second) {}\n") == [.Empty]
     for path in ["test/a.cc", "test/a.c"] {
         let survey = survey_one(path, "TEST(A, First) { EXPECT_EQ(1'000'000, n); }\nTEST(A, Second) { EXPECT_EQ(u8'a', n); }\n")
         assert "$path ${survey.tests}" == "$path 2"

@@ -127,3 +127,10 @@ test "a useless test is new once, wherever its file goes" {
     let found = Change.between(old, new).useless
     assert ["${each.path}:${each.line}" for each in found] == ["tests/test_a.py:6"]
 }
+
+test "tests in classes with braces on their own lines are told apart" {
+    let first = "class A\n{\n    [Fact]\n    public void Same() {}\n}\n"
+    let old = read_files([("A.Tests/ATests.cs", "${first}class B\n{\n    [Fact]\n    public void Same() { Assert.True(b()); }\n}\n")])
+    let new = read_files([("A.Tests/ATests.cs", "${first}class B\n{\n    [Fact]\n    public void Same() {}\n}\n")])
+    assert [each.line for each in Change.between(old, new).useless] == [8u64]
+}

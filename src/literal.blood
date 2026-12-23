@@ -6,8 +6,11 @@ pub fn literal_end(text: [u8], at: u64, strings: Strings) -> Option<u64> {
         .Quoted => quoted(text, at)
         .Triple => {
             if triple(text, at) is .Some(end) { return .Some(end) }
-            if text[at] == '`' { return .Some(escaped_end(text, at + 1, '`', .Ends)) }
-            if text[at] == '"' { .Some(holed_end(text, at + 1, b"${", '}', .Triple)) } else { quoted(text, at) }
+            if text[at] == '`' { .Some(escaped_end(text, at + 1, '`', .Ends)) } else { quoted(text, at) }
+        }
+        .Templated => {
+            if text[at] != '"' || matches_at(text, at, b"\"\"\"") { return literal_end(text, at, .Triple) }
+            .Some(holed_end(text, at + 1, b"${", '}', .Templated))
         }
         .Go => if text[at] == '`' { .Some(until(text, at + 1, b"`")) } else { quoted(text, at) }
         .Zig => if matches_at(text, at, b"\\\\") { .Some(line_end(text, at)) } else { quoted(text, at) }
@@ -135,7 +138,7 @@ priv fn rust(text: [u8], at: u64) -> Option<u64> {
 
 priv fn is_inside_number(text: [u8], at: u64) -> bool {
     let start = at
-    while start > 0 && (is_word(text[start - 1]) || text[start - 1] == '\'') { start -= 1 }
+    while start > 0 && (is_word(text[start - 1]) || is_one_of(text[start - 1], b"'.")) { start -= 1 }
     start < at && std.text.is_ascii_digit(text[start])
 }
 
