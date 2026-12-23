@@ -28,11 +28,11 @@ priv fn run_git(env: Vec<str>, args: Vec<str>) -> Finished needs { std.sys.Proce
     run_program(Program { name: "git", args: args.clone(), env: .Some(env.clone()) })?
 }
 
-priv fn History.open(env: Vec<str>) -> History needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Error } {
+priv fn History.open(env: Vec<str>, object_format: str) -> History needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Error } {
     let folder = std.os.temp_dir(std.sys.temp_dir(), "ghf") catch { _ => fail Error { message: "could not make a temporary folder" } }
     let history = History { folder, env: env.clone() }
     errdefer history.remove()
-    let made = run_git(env, ["init", "--quiet", "--bare", history.folder.clone()])?
+    let made = run_git(env, ["init", "--quiet", "--bare", "--object-format=$object_format", history.folder.clone()])?
     if !made.is_ok { fail Error { message: made.complaint.clone() } }
     // Repositories can hide folders from archives, often their tests: https://git-scm.com/docs/gitattributes#_export_ignore
     history.write("info", "attributes", "* -export-ignore -export-subst\n")?
@@ -116,7 +116,7 @@ pub fn read_github(languages: Languages, repo: Repo, view: View) -> Vec<Commit> 
             [find_commit(repo, "$end~$count", credential)?, .Some(end)]
         }
     }
-    let history = History.open(git_env(.None))?
+    let history = History.open(git_env(.None), "sha1")?
     defer history.remove()
     let known: Vec<str> = []
     for id in ids {
@@ -143,7 +143,7 @@ pub fn read_local(languages: Languages, folder: str, view: View) -> Vec<Commit> 
         }
     }
     let subfolder = local_git(env, folder, ["rev-parse", "--show-prefix"])?
-    let history = History.open(env)?
+    let history = History.open(env, local_git(env, folder, ["rev-parse", "--show-object-format"])?)?
     defer history.remove()
     history.borrow(folder)?
     history.read_each(languages, ids, subfolder)?

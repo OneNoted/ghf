@@ -32,7 +32,7 @@ pub const COMMENT_RULES: [CommentRule; 34] = [
     CommentRule { style: .Coffee, line: "#", open: "###", close: "###" },
     CommentRule { style: .D, line: "//", open: "/*", close: "*/", other_open: "/+", other_close: "+/" },
     CommentRule { style: .Dash, line: "--" },
-    CommentRule { style: .FSharp, line: "//", open: "(*", close: "*)" },
+    CommentRule { style: .FSharp, line: "//", open: "(*", close: "*)", nests: true },
     CommentRule { style: .Hash, line: "#" },
     CommentRule { style: .HashBlock, line: "#", open: "/*", close: "*/" },
     CommentRule { style: .HashSlash, line: "#", other_line: "//", open: "/*", close: "*/" },

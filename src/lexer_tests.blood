@@ -50,6 +50,7 @@ test "each language's own comment forms are comments" {
     assert count_lines("a.raku", "=begin pod\na\n=end pod\nsay 1;\n") == (1, 3, 0)
     assert count_lines("a.bat", "@rem a\nREM\trem b\nrem\nremove x\n:: c\n") == (1, 4, 0)
     assert count_lines("a.php", "<?php\n#[Route('/x')]\n# note\n// note\n") == (2, 2, 0)
+    assert count_lines("a.fs", "(* a\n(* b *)\nc\n*)\nlet x = 1\n") == (1, 4, 0)
     assert count_lines("build.gradle.kts", "// a\n/* b */\nplugins {}\n") == (1, 2, 0)
 }
 

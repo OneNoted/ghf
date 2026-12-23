@@ -355,10 +355,12 @@ priv fn find_script(text: [u8], code: Code, i: u64) -> Option<Found> {
     if find_script_function(text, code, i) is .Some(found) { return .Some(found) }
     if !is_any(text, code, i, "it test xit xtest specify") || follows(text, code, i, b".") { return .None }
     let role: Role = if is_any(text, code, i, "xit xtest") { .Skipped } else { .Test }
+    let checks = false
     let open = i + 1
     while is_at(text, code, open, b".") {
         if !is_any(text, code, open + 1, "only skip todo concurrent sequential serial each for skipIf runIf fails failing") { return .None }
         if is_any(text, code, open + 1, "skip todo") { role = .Skipped }
+        if is_any(text, code, open + 1, "fails failing") { checks = true }
         let takes_table = is_any(text, code, open + 1, "each for skipIf runIf")
         open += 2
         if takes_table && is_at(text, code, open, b"(") { open = code.partners[open] + 1 }
@@ -368,12 +370,12 @@ priv fn find_script(text: [u8], code: Code, i: u64) -> Option<Found> {
     let close = code.partners[open]
     for k in open + 2..close {
         let opens_body = is_at(text, code, k, b"{") && (is_at(text, code, k - 1, b")") || is_at(text, code, k - 1, b">"))
-        if opens_body { return .Some(Found { role, start: i, name: open + 1, from: k + 1, to: code.partners[k], end: close }) }
+        if opens_body { return .Some(Found { role, start: i, name: open + 1, from: k + 1, to: code.partners[k], end: close, checks }) }
         let is_arrow = is_at(text, code, k, b">") && is_at(text, code, k - 1, b"=") && !is_at(text, code, k + 1, b"{")
         let is_function = is_at(text, code, k, b"function") && is_at(text, code, k + 1, b"(")
-        if is_arrow { return .Some(Found { role, start: i, name: open + 1, from: k + 1, to: close, end: close }) }
+        if is_arrow { return .Some(Found { role, start: i, name: open + 1, from: k + 1, to: close, end: close, checks }) }
         if is_function && !is_at(text, code, code.partners[k + 1] + 1, b"{") {
-            return .Some(Found { role, start: i, name: open + 1, from: code.partners[k + 1] + 1, to: close - 1, end: close })
+            return .Some(Found { role, start: i, name: open + 1, from: code.partners[k + 1] + 1, to: close - 1, end: close, checks })
         }
     }
     if role is .Skipped { .Some(Found { role, start: i, name: open + 1, from: close, to: close, end: close }) } else { .None }
@@ -407,6 +409,7 @@ priv fn find_python(text: [u8], code: Code, first: u64, scope: u64, in_tests: bo
         if !is_at(text, code, k, b"@") { break }
         found.start = k
         if has_marker(text, code, k, first, "skip", b"@.") { found.role = .Skipped }
+        if has_marker(text, code, k, first, "expectedFailure", b"@.") { found.checks = true }
     }
     .Some(found)
 }
@@ -472,7 +475,7 @@ priv fn find_cpp(text: [u8], code: Code, i: u64) -> Option<Found> {
     if !is_test { return find_call_block(text, code, i) }
     let close = code.partners[i + 1]
     if !is_at(text, code, close + 1, b"{") { return .None }
-    let name = close - 1
+    let name = if is_kind(code, i + 2, .Text) { i + 2 } else { close - 1 }
     let found = braced(code, .Test, name, close + 1)
     for k in i + 2..close {
         if matches_at(word_at(text, code, k), 0, b"DISABLED_") { found.role = .Skipped }

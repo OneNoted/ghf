@@ -215,3 +215,13 @@ test "tests that differ only inside a text block are not copies" {
     assert reasons("test/a_test.rb", "$one${one.replace("test_a", "test_i").replace("    d", "    j")}") == []
     assert reasons("test/a_test.rb", "$one${one.replace("test_a", "test_i")}") == [.CopyOf(1)]
 }
+
+test "a test that is expected to fail is checked by that" {
+    assert reasons("a.test.js", "test.failing('a', () => { expect(true).toBe(true) })\ntest.fails('b', () => {})\n") == []
+    assert reasons("tests/test_a.py", "class ATests:\n    @unittest.expectedFailure\n    def test_a(self):\n        b()\n") == []
+}
+
+test "a Catch2 test is named by its first argument" {
+    let survey = survey_one("test/a.cc", "TEST_CASE(\"one\", \"[unit]\") {}\nTEST(A, two) {}\n")
+    assert [each.name.clone() for each in survey.useless] == ["\"one\"", "two"]
+}
