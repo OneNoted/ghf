@@ -9,14 +9,17 @@ pub fn Repo.full_name(r: Repo) -> str { "${r.owner}/${r.name}" }
 
 pub struct Credential { priv secret: str }
 
-pub fn Credential.find() -> Option<Credential> needs { std.sys.Env, std.sys.Process } {
+pub fn Credential.find() -> Option<Credential> needs { std.sys.Env, std.sys.Process, Stop } fails { Error } {
     for name in ["GH_TOKEN", "GITHUB_TOKEN"] {
         if std.sys.Env.var(name) is .Some(value) {
             if Credential.parse(value) is .Some(token) { return .Some(token) }
         }
     }
-    let finished = run_program(Program { name: "gh", args: ["auth", "token", "--hostname", "github.com"] }) ?? return .None
-    if finished.is_ok { Credential.parse(std.text.from_utf8_lossy(finished.output)) } else { .None }
+    let asked = try run_program(Program { name: "gh", args: ["auth", "token", "--hostname", "github.com"] })
+    match asked {
+        .Ok(finished) => if finished.is_ok { Credential.parse(std.text.from_utf8_lossy(finished.output)) } else { .None }
+        .Err(e) => if e.signal is .Some(_) { fail e.clone() } else { .None }
+    }
 }
 
 priv fn Credential.parse(text: str) -> Option<Credential> {
@@ -58,7 +61,7 @@ pub fn encode_ref(name: str) -> str {
     out
 }
 
-priv fn call_api(path: str, accept: str, what: str, credential: Option<Credential>) -> Option<str> needs { std.sys.Process } fails { Error } {
+priv fn call_api(path: str, accept: str, what: str, credential: Option<Credential>) -> Option<str> needs { std.sys.Process, Stop } fails { Error } {
     let input = curl_settings("https://api.github.com$path", accept, credential)
     let finished = run_program(Program { name: "curl", args: [arg.clone() for arg in CURL_ARGS], input })?
     if !finished.is_ok { fail Error { message: "could not reach GitHub: ${finished.complaint}" } }
@@ -89,7 +92,7 @@ priv fn refusal(status: str, is_used_up: bool, what: str, credential: Option<Cre
 
 priv fn place_of(repo: Repo, name: str) -> str { if name == "HEAD" { repo.full_name() } else { "$name in ${repo.full_name()}" } }
 
-pub fn find_commit(repo: Repo, name: str, credential: Option<Credential>) -> Option<str> needs { std.sys.Process } fails { Error } {
+pub fn find_commit(repo: Repo, name: str, credential: Option<Credential>) -> Option<str> needs { std.sys.Process, Stop } fails { Error } {
     if is_commit(name) { return .Some(name.clone()) }
     let path = "/repos/${repo.full_name()}/commits/${encode_ref(name)}"
     let .Some(answer) = call_api(path, "application/vnd.github.sha", place_of(repo, name), credential)? else { return .None }
@@ -98,7 +101,7 @@ pub fn find_commit(repo: Repo, name: str, credential: Option<Credential>) -> Opt
     .Some(commit)
 }
 
-pub fn resolve_commit(repo: Repo, name: str, credential: Option<Credential>) -> str needs { std.sys.Process } fails { Error } {
+pub fn resolve_commit(repo: Repo, name: str, credential: Option<Credential>) -> str needs { std.sys.Process, Stop } fails { Error } {
     find_commit(repo, name, credential)? ?? fail Error { message: "${place_of(repo, name)} was not found${hint_for(credential)}" }
 }
 
@@ -108,7 +111,7 @@ priv struct BaseJson { sha: str }
 @derive(std.Json)
 priv struct CompareJson { merge_base_commit: BaseJson }
 
-pub fn find_split(repo: Repo, from: str, to: str, credential: Option<Credential>) -> str needs { std.sys.Process } fails { Error } {
+pub fn find_split(repo: Repo, from: str, to: str, credential: Option<Credential>) -> str needs { std.sys.Process, Stop } fails { Error } {
     let what = "$from...$to in ${repo.full_name()}"
     let path = "/repos/${repo.full_name()}/compare/${encode_ref(from)}...${encode_ref(to)}?per_page=1&page=2"
     let answer = call_api(path, "application/vnd.github+json", what, credential)? ?? fail Error { message: "$what was not found${hint_for(credential)}" }

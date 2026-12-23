@@ -1,0 +1,20 @@
+namespace ghf
+
+priv fn find_cpp(code: Code, i: u64) -> Option<Found> {
+    let is_test = code.is_any(i, "TEST TEST_F TEST_P TYPED_TEST TYPED_TEST_P TEST_CASE SCENARIO") && code.is_at(i + 1, "(")
+    if !is_test { return find_call_block(code, .Cpp, i) }
+    let close = code.partners[i + 1]
+    if !code.is_at(close + 1, "{") { return .None }
+    let name = if code.is_kind(i + 2, .Text) { i + 2 } else { close - 1 }
+    let found = braced(code, .Test, name, close + 1)
+    for k in i + 2..close {
+        if matches_at(code.word_at(k), 0, b"DISABLED_") { found.role = .Skipped }
+    }
+    found.start = i
+    .Some(found)
+}
+
+priv fn find_d(code: Code, i: u64) -> Option<Found> {
+    if code.is_at(i, "unittest") && code.is_at(i + 1, "{") { return .Some(braced(code, .Test, i, i + 1)) }
+    find_call_block(code, .D, i)
+}

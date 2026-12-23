@@ -1,7 +1,24 @@
 namespace ghf
 
 priv const VERSION: str = "0.2.0"
-priv const AFTER_HELP: str = "Examples:\n  ghf BurntSushi/ripgrep            line counts, and tests that look useless\n  ghf BurntSushi/ripgrep 14.1.0     the same at a tag, branch or commit\n  ghf BurntSushi/ripgrep -n 20      what the last 20 commits changed\n  ghf . v1.0..v2.0                  what changed between two points, in a local folder\n  ghf . --tests                     every test that looks useless, with its location\n\nThe total covers code, tests, comments, docs, examples and config, without blank lines.\nVendored and generated files, fixtures and bulk data are left out of it.\n\nA test looks useless when nothing can make it run, it is empty, it always passes,\nit asserts nothing (even through its helpers), or it copies a test beside it.\nghf reads the code without running it, so check a test before you delete it.\n\nPrivate repositories use GH_TOKEN, GITHUB_TOKEN or `gh auth token`.\n"
+priv const AFTER_HELP: str = """
+    Examples:
+      ghf BurntSushi/ripgrep            line counts, and tests that look useless
+      ghf BurntSushi/ripgrep 14.1.0     the same at a tag, branch or commit
+      ghf BurntSushi/ripgrep -n 20      what the last 20 commits changed
+      ghf . v1.0..v2.0                  what changed between two points, in a local folder
+      ghf . --tests                     every test that looks useless, with its location
+
+    The total covers code, tests, comments, docs, examples and config, without blank lines.
+    Vendored and generated files, fixtures and bulk data are left out of it.
+
+    A test looks useless when nothing can make it run, it is empty, it always passes,
+    it asserts nothing (even through its helpers), or it copies a test beside it.
+    ghf reads the code without running it, so check a test before you delete it.
+
+    Private repositories use GH_TOKEN, GITHUB_TOKEN or `gh auth token`.
+
+    """
 
 @derive(cli.Command)
 priv struct Cli {
@@ -37,11 +54,11 @@ priv fn Commit.short_id(c: Commit) -> Option<str> {
     .Some(id[..std.num.min(id.len(), 12)].clone())
 }
 
-priv fn load(languages: Languages, target: Target, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks } fails { Error } {
+priv fn load(languages: Languages, target: Target, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.os.Libc, std.tasks.Tasks } fails { Error } {
     match target {
-        .Github { repo } => read_github(languages, repo, view)?
+        .Github { repo } => provide { Stop.OnSignal } { read_github(languages, repo, view)? }
         .Folder { path } => {
-            if view is .Now { [Commit { id: .None, snapshot: read_folder(languages, path) }] } else { read_local(languages, path, view)? }
+            if view is .Now { [Commit { id: .None, snapshot: read_folder(languages, path) }] } else { provide { Stop.OnSignal } { read_local(languages, path, view)? } }
         }
         .Archive { path } => {
             if !(view is .Now) { fail Error { message: "$path has no history to look through" } }
@@ -72,9 +89,10 @@ priv fn title_of(target: Target) -> str needs { std.sys.Fs } {
     }
 }
 
-priv fn run(c: Cli, screen: Screen) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.tasks.Tasks } fails { Error } {
+priv fn run(c: Cli, screen: Screen) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals, std.os.Libc, std.tasks.Tasks } fails { Error } {
     let (target, found) = Target.parse(c.target ?? ".")?
     let view = read_view(c, found)?
+    if !(view is .Now | .At { .. }) && (c.tests || c.languages) { fail Error { message: "--tests and --languages show one point in time; leave them out to compare two" } }
     let languages = Languages.new()
     let title = title_of(target)
     let detail = describe_view(view)
@@ -111,7 +129,7 @@ priv fn screen_for(color: std.sys.ColorMode) -> Screen needs { std.sys.Env, std.
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Tty.Live, std.os.Argv, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Tty.Live, std.os.Argv, std.os.Libc, std.tasks.PoolTasks } {
         std.sys.Process.ignore_sigpipe()
         try {
             let c = cli.Command.decode<Cli>(cli.matches(command_spec(), std.os.args())?, cli.ROOT_CMD)?
@@ -119,7 +137,8 @@ pub fn main() -> u8 {
             let _ = std.sys.Stdio.write_out_or_broken_pipe(run(c, screen_for(color))?)?
             0
         } catch {
-            Error { message } => {
+            Error { message, signal } => {
+                if signal is .Some(found) { std.sys.Process.kill(std.sys.Process.pid().to_u64(), found.number()) ?? () }
                 std.sys.Stdio.eprintln("ghf: ${clean(message)}")
                 1
             }

@@ -1,0 +1,16 @@
+namespace ghf
+
+priv fn find_zig(code: Code, i: u64) -> Option<Found> {
+    if code.is_at(i, "fn") && code.is_kind(i + 1, .Word) {
+        return .Some(braced(code, .Helper, i + 1, code.block_from(i + 2)?))
+    }
+    if !code.is_at(i, "test") || code.follows(i, ".") { return .None }
+    let is_named = code.is_kind(i + 1, .Text)
+    let open = if code.is_at(i + 1, "{") { i + 1 } else { i + 2 }
+    if !code.is_at(open, "{") { return .None }
+    let found = braced(code, .Test, if open == i + 1 { i } else { i + 1 }, open)
+    if !is_named && read_body(code, .Zig, found) is .Empty | .Unchecked { .. } { found.role = .Support }
+    if code.is_at(open + 1, "return") && code.is_at(open + 4, "SkipZigTest") { found.role = .Skipped }
+    found.start = i
+    .Some(found)
+}

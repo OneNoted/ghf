@@ -1,0 +1,84 @@
+namespace ghf
+
+test "a teardown only checks the tests it runs after" {
+    let survey = survey_one("src/test/ATest.java", "class A {\n  @AfterEach void after() { assertTrue(b()); }\n  @Test void c() {}\n  static void work() { d.e(); }\n}\nclass B {\n  @Test void f() { A.work(); }\n}\n")
+    assert [each.name.clone() for each in survey.useless] == ["f"]
+}
+
+test "a teardown counts for tests that are empty themselves" {
+    let text = "class ATests(TestCase):\n    def tearDown(self):\n        self.audit()\n\n    def test_a(self):\n        pass\n\n    def audit(self):\n        assert b\n"
+    assert reasons("tests/test_a.py", text) == []
+    assert reasons("tests/test_a.py", text.replace("assert b", "b()")) == [.Empty]
+    assert reasons("tests/test_a.py", "class TestA:\n    def tearDown(self):\n        assert b\n\n    def test_a(self):\n        pass\n") == [.Empty]
+    assert reasons("tests/test_a.py", "class TestA:\n    def teardown_method(self):\n        assert b\n\n    def test_a(self):\n        pass\n") == []
+}
+
+test "a teardown is found however it is written" {
+    let cases = [
+        ("A.Tests/ATests.cs", "class ATests {\n  [TearDown]\n  public void After() { Assert.True(b()); }\n  [Test]\n  public void A() {}\n}\n")
+        ("src/test/ATest.kt", "class ATest {\n  @AfterEach fun after() = check(ok())\n  @Test fun a() {}\n}\n")
+        ("src/test/ATest.kt", "class ATest {\n  @AfterEach fun after() = check(ok());\n  @Test fun a() {}\n}\n")
+        ("a.test.js", "afterEach(verifyAll)\nit('a', () => {})\n")
+        ("test/a_test.rb", "class ATest\n  teardown do\n    assert b\n  end\n  def test_a\n    c\n  end\nend\n")
+    ]
+    for each in cases {
+        let (path, text) = each
+        assert "$path ${survey_one(path, text).tests} ${reasons(path, text).len()}" == "$path 1 0"
+    }
+}
+
+test "what a teardown is given is not a check" {
+    let cases = [
+        ("tests/test_a.py", "class TestA:\n    def teardown_method(self, test_method):\n        pass\n\n    def test_a(self):\n        b()\n")
+        ("a.test.js", "afterEach((testContext) => {})\nit('a', () => { b() })\n")
+        ("test/a_test.rb", "class ATest\n  after do |test|\n    b\n  end\n  def test_a\n    c\n  end\nend\n")
+    ]
+    for each in cases {
+        let (path, text) = each
+        assert "$path ${reasons(path, text).len()}" == "$path 1"
+    }
+}
+
+test "a Ruby test may take values it can do without" {
+    for values in ["(a = 1)", " a = 1", "(*a)", "(a: 1, **b)", "()"] {
+        assert "$values ${survey_one("test/a_test.rb", "def test_a$values\n  assert b\nend\n").tests}" == "$values 1"
+    }
+    for values in ["(a)", " a", "(a:)", "(a = 1, b)"] {
+        assert "$values ${survey_one("test/a_test.rb", "def test_a$values\n  assert b\nend\n").tests}" == "$values 0"
+    }
+}
+
+test "a Ruby class that is not about tests has none" {
+    let body = "\n  def test_a\n    b\n  end\nend\n"
+    assert survey_one("test/mailers/a.rb", "class AMailer < ActionMailer::Base$body").tests == 0
+    for header in ["class ATest < Base", "class A < Minitest::Unit", "module CacheBehavior"] {
+        assert "$header ${survey_one("test/a.rb", "$header$body").tests}" == "$header 1"
+    }
+}
+
+test "a Kotlin signature may go on after a line break" {
+    for signature in ["fun a():\n      Unit {", "fun a(): Map<B,\n      C> {", "fun <T> a(): T\n      where T : B,\n            T : C {", "fun <T> a(): Unit where\n      T : B {"] {
+        assert "$signature ${survey_one("src/test/ATest.kt", "class ATest {\n  @Test $signature assertTrue(b) }\n}\n").tests}" == "$signature 1"
+    }
+    assert reasons("src/test/ATest.kt", "interface B {\n  fun c()\n  fun d() { assertTrue(e) }\n}\nclass ATest {\n  @Test fun a() { b.c() }\n}\n") == [.AssertsNothing]
+}
+
+test "a keyword in one language is a name in another" {
+    for name in ["with", "using", "lock", "match"] {
+        assert "$name ${survey_one("src/test/ATest.java", "class ATest {\n  @Test void $name() { assertTrue(b()); }\n}\n").tests}" == "$name 1"
+    }
+}
+
+test "a table whose rows are all skipped never runs" {
+    let row = "pytest.param(1, marks=pytest.mark.skip(reason=\"b\"))"
+    assert reasons("tests/test_a.py", "@pytest.mark.parametrize(\"a\", [$row, $row])\ndef test_a(a):\n    assert b(a)\n") == [.NeverRuns]
+    assert reasons("tests/test_a.py", "@pytest.mark.parametrize(\"a\", [$row, 2])\ndef test_a(a):\n    assert b(a)\n") == []
+    assert reasons("tests/test_a.py", "@pytest.mark.parametrize(\"a\", [Action.skip])\ndef test_a(a):\n    assert b(a)\n") == []
+    for skipped in ["param(1, marks=mark.skip)", "pytest.param(1, id=\"b\", marks=[pytest.mark.slow, pytest.mark.skip(\"c\")])"] {
+        assert "$skipped ${reasons("tests/test_a.py", "@pytest.mark.parametrize(\"a\", [$skipped])\ndef test_a(a):\n    assert b(a)\n").len()}" == "$skipped 1"
+    }
+    for runs in ["pytest.param(pytest.mark.skip)", "pytest.param(1, marks=pytest.mark.skip if c else ())", "pytest.param(1, marks=pytest.mark.skipif(c))"] {
+        assert "$runs ${reasons("tests/test_a.py", "@pytest.mark.parametrize(\"a\", [$row, $runs])\ndef test_a(a):\n    assert b(a)\n").len()}" == "$runs 0"
+        assert "$runs ${reasons("tests/test_a.py", "@pytest.mark.parametrize(\"a\", [$runs])\ndef test_a(a):\n    assert b(a)\n").len()}" == "$runs 0"
+    }
+}

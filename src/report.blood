@@ -28,7 +28,7 @@ pub fn Reason.label(r: Reason) -> str {
     }
 }
 
-priv const REASON_LABELS: [str; 5] = ["never run", "empty", "always pass", "assert nothing", "copies"]
+priv const REASONS: [Reason; 5] = [.NeverRuns, .Empty, .AlwaysPasses, .AssertsNothing, .CopyOf { line: 0 }]
 
 @derive(Copy)
 pub struct LanguageTotal {
@@ -149,9 +149,10 @@ priv fn flow(screen: Screen, entries: Vec<(str, str)>, gap: str) -> str {
 
 priv fn useless_summary(screen: Screen, survey: Survey) -> str {
     if survey.tests == 0 { return " No tests found.\n\n" }
-    if survey.useless.is_empty() { return " None of the ${counted(survey.tests, "test", "tests")} look useless\n\n" }
+    if survey.useless.is_empty() { return if survey.tests == 1 { " The only test looks fine\n\n" } else { " None of the ${grouped(survey.tests)} tests look useless\n\n" } }
     let out = " ${screen.bold(screen.yellow(grouped(survey.useless.len())))} of ${counted(survey.tests, "test looks", "tests look")} useless\n"
-    for label in REASON_LABELS {
+    for reason in REASONS {
+        let label = reason.label()
         let count: u64 = 0
         let example: Option<str> = .None
         for each in survey.useless {
@@ -180,7 +181,8 @@ priv fn left_out(screen: Screen, reports: Vec<FileReport>) -> str {
 pub fn render_useless(screen: Screen, h: Heading, survey: Survey) -> str {
     let out = heading(screen, h)
     out.push(" ${counted(survey.useless.len(), "test looks", "tests look")} useless, out of ${grouped(survey.tests)}\n")
-    for label in REASON_LABELS {
+    for reason in REASONS {
+        let label = reason.label()
         let found = [each.clone() for each in survey.useless if each.reason.label() == label]
         if found.is_empty() { continue }
         out.push("\n ${screen.bold(label)}  ${screen.faint(grouped(found.len()))}\n")

@@ -1,0 +1,12 @@
+namespace ghf
+
+priv fn find_blood(code: Code, i: u64) -> Option<Found> {
+    if code.is_at(i, "fn") && code.is_kind(i + 1, .Word) {
+        return .Some(braced(code, .Helper, i + 1, code.block_from(i + 2)?))
+    }
+    if !code.is_any(i, "test prop") || !code.is_kind(i + 1, .Text) { return .None }
+    if code.follows(i, ".") { return .None }
+    let found = braced(code, .Test, i + 1, code.block_from(i + 2)?)
+    found.start = code.declaration_start(i)
+    .Some(found)
+}

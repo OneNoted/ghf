@@ -1,0 +1,27 @@
+namespace ghf
+
+priv fn find_kotlin_function(code: Code, i: u64) -> Option<Found> {
+    if !code.is_at(i, "fun") { return .None }
+    let open = if code.is_at(i + 1, "<") { code.type_arguments_end(i + 1)? } else { i + 1 }
+    let stop = std.num.min(i + SIGNATURE_TOKENS, code.tokens.len())
+    while open < stop && !code.is_at(open, "(") { open += 1 }
+    let name = open - 1
+    if name == i || !(code.is_kind(name, .Word) || code.is_kind(name, .Text)) { return .None }
+    let k = code.partner(open) + 1
+    while k < std.num.min(open + HEADER_TOKENS, code.tokens.len()) {
+        if code.is_at(k, "{") { return .Some(braced(code, .Helper, name, k)) }
+        if code.is_at(k, "=") {
+            let end = code.expression_end(k + 1)
+            return .Some(Found { role: .Helper, start: name, name, from: k + 1, to: end, end: end - 1 })
+        }
+        if code.is_at(k, "}") || code.is_at(k, ";") || (code.starts_line(k) && !continues_signature(code, k)) { return .None }
+        k = std.num.max(k, code.partners[k]) + 1
+    }
+    .None
+}
+
+priv fn continues_signature(code: Code, i: u64) -> bool {
+    if code.is_at(i, ":") || code.is_at(i, "where") || code.follows(i, "where") { return true }
+    let before = code.word_at(i - 1)
+    before.len() == 1 && (is_one_of(before[0], b":,&<.") || (code.follows(i, ">") && code.follows(i - 1, "-")))
+}

@@ -14,6 +14,43 @@ pub struct Finished {
 }
 
 priv const READ_BYTES: u64 = 1_048_576
+priv const STOP_CHECK_NS: u64 = 100_000_000
+
+pub service Stop { fn asked() -> Option<std.sys.Signal> }
+
+pub layer Stop.OnSignal: Stop needs { std.sys.Signals } fails { Error } {
+    let watcher: std.sys.SignalWatcher = open_watcher()?
+    defer close_watcher(move watcher)
+    fn asked() -> Option<std.sys.Signal> { std.sys.Signals.try_recv(watcher) ?? .None }
+}
+
+priv fn open_watcher() -> std.sys.SignalWatcher needs { std.sys.Signals } fails { Error } {
+    std.sys.Signals.open([.Int, .Term, .Hup]) catch { e => fail Error { message: "could not watch for signals: ${e.kind.message()}" } }
+}
+
+priv fn close_watcher(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals } { std.sys.SignalWatcher.close(move watcher) ?? () }
+
+priv fn read_some(mut child: std.sys.IoChild, mut into: std.bytes.Bytes) -> u64 needs { Stop } fails { Error } {
+    loop {
+        let got = try child.read_stdout_within(mut into, STOP_CHECK_NS)
+        obey_stop()?
+        match got {
+            .Ok(count) => return count
+            .Err(e) => if !(e.kind is .TimedOut) { return 0 }
+        }
+    }
+}
+
+priv fn obey_stop() needs { Stop } fails { Error } {
+    if Stop.asked() is .Some(signal) { fail Error { message: "stopped", signal: .Some(signal) } }
+}
+
+priv fn wait_for(mut child: std.sys.IoChild) -> std.sys.Exit needs { Stop } fails { Error } {
+    loop {
+        if (child.wait_within(STOP_CHECK_NS) ?? .Some(.Unknown)) is .Some(exit) { return exit }
+        obey_stop()?
+    }
+}
 
 priv fn launch(p: Program) -> std.sys.IoChild needs { std.sys.Process } fails { Error } {
     let command = std.sys.command(p.name)
@@ -31,38 +68,68 @@ priv fn launch(p: Program) -> std.sys.IoChild needs { std.sys.Process } fails { 
     child
 }
 
-priv fn finish(move child: std.sys.IoChild, move output: std.bytes.Bytes) -> Finished needs { std.sys.Process } {
+priv fn finish(move child: std.sys.IoChild, exit: std.sys.Exit, move output: std.bytes.Bytes) -> Finished needs { std.sys.Process } {
     let complaint = std.bytes.Bytes.new()
-    while (child.read_stderr_some(mut complaint) ?? 0) > 0 {}
-    let exit = std.sys.IoChild.close_exit(move child) ?? .Unknown
+    while (child.read_stderr_within(mut complaint, 0) ?? 0) > 0 {}
+    std.sys.IoChild.abort(move child)
     Finished { is_ok: exit is .Code(0), output, complaint: std.text.from_utf8_lossy(complaint).trim() }
 }
 
-pub fn run_program(p: Program) -> Finished needs { std.sys.Process } fails { Error } {
+pub fn run_program(p: Program) -> Finished needs { std.sys.Process, Stop } fails { Error } {
     let child = launch(p)?
+    errdefer std.sys.IoChild.abort(move child)
     let output = std.bytes.Bytes.new()
-    while (child.read_stdout_some(mut output) ?? 0) > 0 {}
-    finish(move child, move output)
+    while read_some(mut child, mut output)? > 0 {}
+    let exit = wait_for(mut child)?
+    finish(move child, exit, move output)
 }
 
-pub fn unpack_program(languages: Languages, p: Program) -> Snapshot needs { std.sys.Process } fails { Error } {
-    let child = launch(p)?
+pub fn unpack_program(languages: Languages, p: Program) -> Snapshot needs { std.sys.Process, Stop } fails { Error } {
     let unpacker = Unpacker.new()
-    let chunk = std.bytes.Bytes.with_capacity(READ_BYTES)
-    let problem: Option<Error> = .None
-    loop {
-        chunk.clear()
-        if (child.read_stdout_some(mut chunk) ?? 0) == 0 { break }
-        if (try unpacker.push(languages, chunk)) is .Err(e) {
-            problem = .Some(e.clone())
-            break
-        }
-    }
-    if problem is .Some(e) {
-        std.sys.IoChild.abort(move child)
-        fail e.clone()
-    }
-    let finished = finish(move child, std.bytes.Bytes.new())
+    let finished = feed(mut unpacker, languages, p)?
     if !finished.is_ok { fail Error { message: if finished.complaint.is_empty() { "${p.name} failed" } else { finished.complaint.clone() } } }
     unpacker.finish(languages)?
+}
+
+priv fn feed(mut unpacker: Unpacker, languages: Languages, p: Program) -> Finished needs { std.sys.Process, Stop } fails { Error } {
+    let child = launch(p)?
+    errdefer std.sys.IoChild.abort(move child)
+    let chunk = std.bytes.Bytes.with_capacity(READ_BYTES)
+    while read_some(mut child, mut chunk)? > 0 {
+        unpacker.push(languages, chunk)?
+        chunk.clear()
+    }
+    let exit = wait_for(mut child)?
+    finish(move child, exit, std.bytes.Bytes.new())
+}
+
+priv layer Stop.AtOnce: Stop { fn asked() -> Option<std.sys.Signal> { .Some(.Int) } }
+
+test "a program stops when ghf is told to" {
+    provide { std.sys.SystemProcess, Stop.AtOnce } {
+        for script in ["exec sleep 30", "exec head -c 9000000 /dev/zero"] {
+            let got = try run_program(Program { name: "sh", args: ["-c", script.clone()] })
+            assert got is .Err(e) && e.signal is .Some(.Int)
+        }
+    }
+}
+
+priv layer Stop.Soon: Stop needs { std.sys.Clock } {
+    let timer: std.time.Timer = std.time.Timer.start()
+    fn asked() -> Option<std.sys.Signal> { if timer.elapsed_ms() > 300 { .Some(.Int) } else { .None } }
+}
+
+test "what a program leaves running is not waited for" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, Stop.Soon } {
+        let finished = run_program(Program { name: "sh", args: ["-c", "echo out; echo oops >&2; exec 1>&-; sleep 30 & exit 3"] })?
+        assert !finished.is_ok && finished.complaint == "oops"
+        assert finished.output.to_str()? == "out\n"
+    }
+}
+
+test "a program that has closed its output can still be stopped" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, Stop.Soon } {
+        let got = try run_program(Program { name: "sh", args: ["-c", "exec 1>&- 2>&-; exec sleep 30"] })
+        assert got is .Err(e) && e.signal is .Some(.Int)
+    }
 }

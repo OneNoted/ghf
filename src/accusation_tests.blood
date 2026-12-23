@@ -1,0 +1,79 @@
+namespace ghf
+
+test "one skipped row does not skip the whole test" {
+    assert reasons("tests/test_a.py", "@pytest.mark.parametrize(\"a\", [1, pytest.param(2, marks=pytest.mark.skip)])\ndef test_a(a):\n    assert b(a)\n") == []
+    assert reasons("A.Tests/ATests.cs", "[Theory]\n[InlineData(1)]\n[InlineData(2, Skip = \"b\")]\npublic void A(int c) { Assert.Equal(c, D(c)); }\n") == []
+    assert reasons("A.Tests/ATests.cs", "[Theory]\n[InlineData(1, Skip = \"b\")]\n[InlineData(2, Skip = \"b\")]\npublic void A(int c) { Assert.Equal(c, D(c)); }\n") == [.NeverRuns]
+    assert reasons("A.Tests/ATests.cs", "[Theory]\n[InlineData(1, Skip = \"b\")]\n[OwnData]\npublic void A(int c) { Assert.Equal(c, D(c)); }\n") == []
+    assert reasons("tests/test_a.py", "@pytest.mark.skip(\n    reason=\"b\",\n)\ndef test_a():\n    assert b()\n") == [.NeverRuns]
+}
+
+test "tests with different rows are not copies" {
+    let body = "def test_a(b):\n    c = build(b, 1)\n    assert c.total == b.total\n    assert c.name == b.name\n"
+    let first = "@pytest.mark.parametrize(\n    \"b\",\n    [1],\n)\n$body"
+    assert reasons("tests/test_a.py", "$first\n${first.replace("[1]", "[2]").replace("test_a", "test_b")}") == []
+    assert reasons("tests/test_a.py", "$first\n${first.replace("test_a", "test_b")}") == [.CopyOf(1)]
+}
+
+test "a generic helper that checks counts for its tests" {
+    let cases = [
+        ("A.Tests/ATests.cs", "class ATests {\n  [Fact]\n  public void A()\n    => Works<int>(\n      1);\n  void Works<T>(T b) where T : new() { Assert.Equal(b, C(b)); }\n}\n")
+        ("A.Tests/ATests.cs", "class ATests {\n  [Fact] public void A() => Works(1);\n  [Theory, InlineData(\"b\", (byte)1)]\n  public void Works<T>(string b, T c) { Assert.Equal(b, C(c)); }\n}\n")
+        ("Tests/ATests.swift", "final class ATests: XCTestCase {\n  func testA() { works(1) }\n  func works<T>(_ b: T) -> [T] { XCTAssertEqual(b, c()); return [] }\n}\n")
+        ("a.test.ts", "it('a', () => { works<number>(1) })\nfunction works(b: number) { expect(b).toBe(1) }\n")
+        ("src/a.rs", "#[test]\nfn a() { fn is_send<T: Send>() {}\n    is_send::<B>(); }\n")
+    ]
+    for each in cases {
+        let (path, text) = each
+        assert "$path ${reasons(path, text).len()}" == "$path 0"
+    }
+}
+
+test "a Kotlin function without braces keeps to itself" {
+    let text = "class ATest {\n  @Test @Ignore\n  fun a() = check(b(\n    1,\n  ))\n\n  @Test\n  fun c() = check(d())\n\n  @Test\n  fun e() = f()\n\n  private fun <T> G<T>.f() = b()\n}\n"
+    let survey = survey_one("src/test/ATest.kt", text)
+    assert survey.tests == 3
+    assert ["${each.name} ${each.line}" for each in survey.useless] == ["a 2", "e 10"]
+}
+
+test "a check made after each test counts for the tests before it" {
+    let cases = [
+        ("a.test.js", "describe('a', () => {\n  afterEach(() => { expect(b).toBe(1) })\n  it('c', () => { d() })\n})\nit('e', () => { d() })\n")
+        ("test/a_spec.lua", "describe('a', function()\n  after_each(function() eq(1, b()) end)\n  it('c', function() d() end)\nend)\nit('e', function() d() end)\nlocal function eq(f, g) assert(f == g) end\n")
+        ("src/test/ATest.java", "class ATest {\n  @AfterEach void after() { assertTrue(b()); }\n  @Test void c() { d.e(); }\n}\nclass FTest {\n  @Test void g() { d.e(); }\n}\n")
+        ("tests/test_a.py", "class ATests(TestCase):\n    def tearDown(self):\n        self.assertTrue(b)\n\n    def test_c(self):\n        d()\n\nclass FTests(TestCase):\n    def test_g(self):\n        d()\n")
+    ]
+    for each in cases {
+        let (path, text) = each
+        assert "$path ${reasons(path, text).len()}" == "$path 1"
+    }
+}
+
+test "a test that runs another test checks what it checks" {
+    assert reasons("src/test/ATest.java", "class ATest {\n  @Test void a() { assertTrue(b()); }\n  @Test void c() { a(); }\n}\n") == []
+}
+
+test "a helper from somewhere else gets the benefit of the doubt" {
+    assert reasons("src/test/ATest.java", "class ATest implements B {\n  @Test void a() { rewriteRun(java(\"c\")); }\n}\n") == []
+    assert reasons("src/test/ATest.java", "class ATest {\n  @Test void a() { help(); }\n  void help() { new B().c(); }\n}\n") == [.AssertsNothing]
+}
+
+test "an assertion has to be true as a whole to always pass" {
+    assert reasons("tests/test_a.py", "def test_a():\n    assert (True) == b\n") == []
+    assert reasons("tests/test_a.py", "def test_a():\n    assert True, \"b\"\n") == [.AlwaysPasses]
+    assert reasons("tests/test_a.py", "def test_a():\n    b()\n    assert True\n") == [.AssertsNothing]
+}
+
+test "a helper named like a test is not one" {
+    assert survey_one("tests/conftest.py", "@pytest.fixture\ndef test_client():\n    return b()\n").tests == 0
+    assert survey_one("test/helper.rb", "def test_dir(b)\n  c(b)\nend\n").tests == 0
+    assert survey_one("tests/ATest.php", "<?php\nclass Testable extends B {\n  public function testA(array $$c) { return $$this->a($$c); }\n}\n").tests == 0
+    assert survey_one("test/a_test.rb", "should \"b\" do\n  assert c\nend\n").tests == 1
+}
+
+test "code nested without end can still be read" {
+    let deep = "`$${".repeat(50_000)
+    assert survey_one("a.test.js", "$deep\nit('a', () => {})\n").tests <= 1
+    assert survey_one("src/a.rs", "#[cfg(${"all(".repeat(50_000)}test${")".repeat(50_000)})]\nmod a {}\n").tests == 0
+    assert survey_one("test/a_test.rb", "a = ${"\"#{`#{".repeat(2_000)}\n").tests == 0
+}

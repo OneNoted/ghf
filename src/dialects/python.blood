@@ -1,0 +1,85 @@
+namespace ghf
+
+priv fn find_python(code: Code, spot: Spot) -> Option<Found> {
+    let first = spot.i
+    let i = if code.is_at(first, "async") { first + 1 } else { first }
+    if !code.is_at(i, "def") || !code.is_at(i + 2, "(") || code.follows(first, "async") { return .None }
+    let column = code.tokens[first].column
+    let from = code.partners[i + 2] + 1
+    while from < code.tokens.len() && !code.is_at(from, ":") { from = std.num.max(from, code.partners[from]) + 1 }
+    let end = code.indented_end(from + 1, column)
+    if code.is_kind(from + 1, .Text) && !code.is_at(from + 2, ".") { from += 1 }
+    let found = Found { role: .Helper, start: first, name: i + 1, from: std.num.min(from + 1, end), to: end, end: end - 1 }
+    if !matches_at(code.word_at(i + 1), 0, b"test") || !spot.in_tests { return .Some(found) }
+    if spot.scope < code.tokens.len() && !is_test_class(code, spot.scope) { return .Some(found) }
+    found.role = .Test
+    let k = first
+    while k > 0 {
+        k = std.num.min(k - 1, code.partners[k - 1])
+        if !code.starts_line(k) || code.tokens[k].column > column { continue }
+        if !code.is_at(k, "@") { break }
+        found.start = k
+        let decorator = k + 1
+        while code.is_at(decorator + 1, ".") { decorator += 2 }
+        if code.is_at(decorator, "fixture") { found.role = .Helper }
+        let never_runs = code.is_at(decorator, "skip") || (code.is_at(decorator, "parametrize") && skips_every_row(code, decorator + 1))
+        if never_runs && found.role is .Test { found.role = .Skipped }
+        if code.is_any(decorator, "expectedFailure xfail") { found.checks = true }
+    }
+    .Some(found)
+}
+
+priv fn skips_every_row(code: Code, open: u64) -> bool {
+    if !code.is_at(open, "(") { return false }
+    let table = code.item_end(open + 1, code.partners[open]) + 1
+    if code.is_at(table, "argvalues") { table += 2 }
+    if !code.is_at(table, "[") && !code.is_at(table, "(") { return false }
+    let close = code.partners[table]
+    let row = table + 1
+    while row < close {
+        let end = code.item_end(row, close)
+        if !is_skipped_row(code, row, end) { return false }
+        row = end + 1
+    }
+    close > table + 1
+}
+
+priv fn is_skipped_row(code: Code, from: u64, to: u64) -> bool {
+    let open = if code.is_at(from + 1, ".") { from + 3 } else { from + 1 }
+    if !code.is_at(open - 1, "param") || !code.is_at(open, "(") || code.partners[open] + 1 != to { return false }
+    let item = open + 1
+    while item < code.partners[open] {
+        let end = code.item_end(item, code.partners[open])
+        if code.is_at(item, "marks") && code.is_at(item + 1, "=") { return holds_skip(code, item + 2, end) }
+        item = end + 1
+    }
+    false
+}
+
+priv fn holds_skip(code: Code, from: u64, to: u64) -> bool {
+    if !code.is_at(from, "[") && !code.is_at(from, "(") { return is_skip_mark(code, from, to) }
+    if code.partners[from] + 1 != to { return false }
+    let mark = from + 1
+    while mark < to - 1 {
+        let end = code.item_end(mark, to - 1)
+        if is_skip_mark(code, mark, end) { return true }
+        mark = end + 1
+    }
+    false
+}
+
+priv fn is_skip_mark(code: Code, from: u64, to: u64) -> bool {
+    let name = from
+    while code.is_at(name + 1, ".") { name += 2 }
+    code.is_at(name, "skip") && (name + 1 == to || (code.is_at(name + 1, "(") && code.partners[name + 1] + 1 == to))
+}
+
+priv fn is_test_class(code: Code, scope: u64) -> bool {
+    if !code.is_at(scope, "class") { return false }
+    let i = scope + 1
+    while i < code.tokens.len() && !code.is_at(i, ":") {
+        if find(code.word_at(i), 0, b"Test") is .Some(_) { return true }
+        i += 1
+    }
+    false
+}
