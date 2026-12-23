@@ -38,7 +38,7 @@ pub fn attribute_files_above(folder: str) -> Vec<str> {
     files
 }
 
-pub const MAX_FILE_BYTES: u64 = 67_108_864
+pub const MAX_FILE_BYTES: u64 = 16_777_216
 priv const MAX_UNPACKED_BYTES: u64 = 17_179_869_184
 priv const UNPACK_STEP: u64 = 1_048_576
 
@@ -144,7 +144,8 @@ priv fn Unpacker.take_entries(mut u: Unpacker, languages: Languages) fails { Err
             .EntryEnd => {
                 if u.entry is .Keep {
                     let last = u.snapshot.files.len() - 1
-                    if has_bom(u.snapshot.files[last].bytes) { u.snapshot.files[last].bytes = without_bom(u.snapshot.files[last].bytes) }
+                    let bytes = std.mem.replace(mut u.snapshot.files[last].bytes, std.bytes.Bytes.new())
+                    if move as_text(move bytes) is .Some(text) { u.snapshot.files[last].bytes = move text } else { u.snapshot.files.truncate(last) }
                 }
                 u.entry = .Skip
             }
@@ -204,45 +205,50 @@ priv fn repository_folder(path: str) -> Option<(str, str)> needs { std.sys.Fs } 
     .Some((root, if within == "." || within.is_empty() { "" } else { "$within/" }))
 }
 
-priv fn read_source(path: str, name: str) -> Option<SourceFile> needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_FILE_BYTES) ?? return .None
-    .Some(SourceFile { path: name.clone(), bytes: if has_bom(bytes) { without_bom(bytes) } else { move bytes } })
+priv fn read_source(path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    as_text(std.sys.Fs.read_regular_bounded(path, MAX_FILE_BYTES) ?? return .None)
 }
 
-pub fn read_folder(languages: Languages, path: str) -> Snapshot needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn as_text(move bytes: std.bytes.Bytes) -> Option<std.bytes.Bytes> {
+    if has_bom(bytes) { return .Some(without_bom(bytes)) }
+    if is_binary(bytes) { .None } else { .Some(move bytes) }
+}
+
+pub fn scan_folder(languages: Languages, path: str) -> Vec<FileReport> needs { std.sys.Fs, std.tasks.Tasks } {
+    let (root, within) = repository_folder(path) ?? (path.clone(), "")
     let options = walk.Options { hidden: true, sorted: false, ..walk.Options.new([path.clone()]) }
     let walker = walk.Walk.new(options)
     let found: Vec<(str, str)> = []
+    let rules: Vec<(str, str)> = if within.is_empty() { [] } else { [(std.path.join(root, name), name.clone()) for name in attribute_files_above(within)] }
     while walker.next() is .Some(entry) {
-        if entry.kind is .File && is_countable(languages, entry.rel) { found.push((entry.path.clone(), entry.rel.clone())) }
+        if !(entry.kind is .File) || !is_countable(languages, entry.rel) { continue }
+        let file = (entry.path.clone(), "$within${entry.rel}")
+        if file_name(entry.rel) == ".gitattributes" { rules.push(file.clone()) }
+        found.push(file)
     }
-    let read = std.tasks.par_map_dynamic(found, 8) { each =>
-        let (from, name) = each
-        read_source(from, name)
+    rules.sort_by { a, b => a.1.len().cmp(b.1.len()) }
+    let attributes = Attributes {}
+    for (from, name) in rules {
+        if read_source(from) is .Some(bytes) { attributes.add(folder_of(name), std.text.from_utf8_lossy(bytes)) }
     }
-    let (root, within) = repository_folder(path) ?? (path.clone(), "")
-    let snapshot = Snapshot {}
-    for each in move read {
-        if move each is .Some(file) {
-            file.path = "$within${file.path}"
-            snapshot.files.push(move file)
-        }
-    }
-    if !within.is_empty() {
-        for name in attribute_files_above(within) {
-            if read_source(std.path.join(root, name), name) is .Some(file) { snapshot.files.push(SourceFile { path: name.clone(), bytes: file.bytes.clone() }) }
-        }
-    }
-    snapshot.focus(within)
-    snapshot
+    let read = std.tasks.par_map_dynamic(found, 8) { file => scan_file(languages, attributes, file.0, file.1) }
+    reports_within(within, move read)
+}
+
+priv fn scan_file(languages: Languages, attributes: Attributes, from: str, name: str) -> Option<FileReport> needs { std.sys.Fs } {
+    let bytes = read_source(from)?
+    FileReport.read(languages, attributes, name, bytes)
 }
 
 pub fn Snapshot.read_all(s: Snapshot, languages: Languages) -> Vec<FileReport> needs { std.tasks.Tasks } {
-    let found = std.tasks.par_map_dynamic(s.files, 8) { file => FileReport.read(languages, s.attributes, "${s.within}${file.path}", file.bytes) }
+    reports_within(s.within, std.tasks.par_map_dynamic(s.files, 8) { file => FileReport.read(languages, s.attributes, "${s.within}${file.path}", file.bytes) })
+}
+
+priv fn reports_within(within: str, move found: Vec<Option<FileReport>>) -> Vec<FileReport> {
     let reports: Vec<FileReport> = Vec.with_capacity(found.len())
     for each in move found {
         if move each is .Some(report) {
-            report.path = report.path[s.within.len()..].clone()
+            if !within.is_empty() { report.path = report.path[within.len()..].clone() }
             reports.push(move report)
         }
     }
@@ -294,6 +300,15 @@ test "a folder is only dropped when the whole archive is in it" {
     writer.write_entry(tar.Header.file("logo.png", 3), b"abc", mut packed)?
     writer.finish(mut packed)?
     assert unpack_in_pieces(packed, 512) == "tests/a.py=a\n"
+}
+
+test "a binary file is left out whatever it is called" {
+    let packed: Vec<u8> = []
+    let writer = tar.Writer.with_options(tar.Options.raw())
+    writer.write_entry(tar.Header.file("r/model.pt", 4), b"PK\x00\x01", mut packed)?
+    writer.write_entry(tar.Header.file("r/a.py", 2), b"a\n", mut packed)?
+    writer.finish(mut packed)?
+    assert unpack_in_pieces(packed, 512) == "a.py=a\n"
 }
 
 test "UTF-16 text is stored as UTF-8" {

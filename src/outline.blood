@@ -8,11 +8,12 @@ pub enum Body {
     Empty
     AlwaysPasses
     Checks
-    Unchecked { calls: Vec<str>, bare_calls: Vec<str> }
+    Unchecked { calls: Vec<u64>, bare_calls: Vec<u64> }
 }
 
 pub struct Routine {
     pub name: str
+    pub id: u64
     pub role: Role
     pub first_line: u64
     pub last_line: u64
@@ -150,6 +151,7 @@ priv fn describe(code: Code, dialect: Dialect, scope: u64, found: Found) -> Rout
     let last = std.num.min(found.end, code.tokens.len() - 1)
     Routine {
         name: std.text.from_utf8_lossy(code.word_at(found.name)),
+        id: word_id(code.word_at(found.name)),
         role: found.role,
         first_line: code.tokens[found.start].line.to_u64(),
         last_line: code.tokens[last].line.to_u64(),

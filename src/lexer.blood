@@ -15,7 +15,10 @@ pub struct Token {
     pub column: u32
 }
 
+priv const RECENT_TOKENS: u64 = 256
+
 pub struct Source {
+    priv keeps_tokens: bool
     pub tokens: Vec<Token>
     pub lines: Vec<LineKind>
 }
@@ -29,7 +32,7 @@ priv struct Cursor {
 pub fn lex(text: [u8], language: LanguageId) -> Source {
     let rule: view CommentRule = COMMENT_RULES[language.comments().index()]
     let strings = language.strings()
-    let source = Source { tokens: [], lines: [.Blank] }
+    let source = Source { keeps_tokens: !(language.tests() is .None), tokens: [], lines: [.Blank] }
     let cursor = Cursor {}
     let body_end: u64 = 0
     let budget = HoleBudget.for_text(text)
@@ -89,6 +92,11 @@ pub fn lex(text: [u8], language: LanguageId) -> Source {
 }
 
 pub fn Source.take(mut s: Source, text: [u8], mut cursor: Cursor, end: u64, kind: TokenKind, line: LineKind) {
+    if !s.keeps_tokens && s.tokens.len() == RECENT_TOKENS {
+        let latest = s.tokens.view_of()[RECENT_TOKENS - 2..].to_vec()
+        s.tokens.clear()
+        s.tokens.append_copy(latest)
+    }
     s.tokens.push(Token {
         kind,
         at: cursor.at.to_u32(),

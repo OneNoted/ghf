@@ -37,7 +37,18 @@ pub fn any_word(list: [u8], accepts: |[u8]| -> bool) -> bool {
     false
 }
 
-pub fn has_word(list: [u8], word: [u8]) -> bool { any_word(list) { each => std.bytes.eq(each, word) } }
+pub fn has_word(list: [u8], word: [u8]) -> bool {
+    if word.is_empty() { return false }
+    let from: u64 = 0
+    while from + word.len() <= list.len() {
+        let end = from + word.len()
+        if list[from] == word[0] && (end == list.len() || list[end] == ' ') && matches_at(list, from, word) { return true }
+        from = std.bytes.find_byte(list, from, list.len(), ' ') + 1
+    }
+    false
+}
+
+pub fn word_id(word: [u8]) -> u64 { std.hash.xxh64(word, 0) }
 
 pub fn filled_lines(text: [u8]) -> u64 {
     let lines: u64 = 0
@@ -62,6 +73,13 @@ pub fn find(text: [u8], from: u64, pattern: [u8]) -> Option<u64> {
     if from >= text.len() { return .None }
     let at = std.bytes.find(text, from, text.len(), pattern)
     if at < text.len() { .Some(at) } else { .None }
+}
+
+priv const HEAD_BYTES: u64 = 8_000
+
+pub fn is_binary(bytes: [u8]) -> bool {
+    let end = std.num.min(bytes.len(), HEAD_BYTES)
+    std.bytes.find_byte(bytes, 0, end, 0) < end
 }
 
 pub fn has_bom(bytes: [u8]) -> bool {
@@ -97,6 +115,12 @@ pub fn without_bom(bytes: [u8]) -> std.bytes.Bytes {
 
 priv fn utf16_unit(bytes: [u8], at: u64, little: bool) -> u32 {
     if little { std.bytes.load_u16_le(bytes, at).to_u32() } else { std.bytes.load_u16_be(bytes, at).to_u32() }
+}
+
+test "a file with a zero byte near its start is binary" {
+    assert is_binary(b"PK\x03\x04\x00\x00")
+    assert !is_binary(b"text")
+    assert !is_binary(b"")
 }
 
 test "a byte order mark is removed and UTF-16 becomes UTF-8" {
