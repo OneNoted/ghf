@@ -79,7 +79,7 @@ pub const LANGUAGES: [Language; 761] = [
     Language { name: "Brightscript", color: 0x662D91, extensions: "brs" },
     Language { name: "Browserslist", kind: .Config, color: 0xFFD539, filenames: ".browserslistrc browserslist" },
     Language { name: "Bru", color: 0xF4AA41, extensions: "bru" },
-    Language { name: "C", color: 0x555555, extensions: "c cats h h.in idc", interpreters: "tcc", comments: .Slash, strings: .Quoted, tests: .Cpp },
+    Language { name: "C", color: 0x555555, extensions: "c cats h h.in idc", interpreters: "tcc", comments: .Slash, strings: .Cpp, tests: .Cpp },
     Language { name: "C#", color: 0x7355DD, extensions: "cake cs cs.pp csx linq", comments: .Slash, strings: .CSharp, tests: .CSharp },
     Language { name: "C++", color: 0xF34B7D, extensions: "c++ cc cp cpp cppm cxx h++ hh hpp hxx inl ino ipp ixx re tcc tpp txx", comments: .Slash, strings: .Cpp, tests: .Cpp },
     Language { name: "C-ObjDump", kind: .Data, extensions: "c-objdump" },

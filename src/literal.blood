@@ -110,7 +110,14 @@ priv fn rust(text: [u8], at: u64) -> Option<u64> {
     if end < text.len() && text[end] == '\'' { .Some(end + 1) } else { .None }
 }
 
+priv fn is_inside_number(text: [u8], at: u64) -> bool {
+    let start = at
+    while start > 0 && (is_word(text[start - 1]) || text[start - 1] == '\'') { start -= 1 }
+    start < at && std.text.is_ascii_digit(text[start])
+}
+
 priv fn cpp(text: [u8], at: u64) -> Option<u64> {
+    if text[at] == '\'' && is_inside_number(text, at) { return .None }
     if !matches_at(text, at, b"R\"") { return quoted(text, at) }
     let open = std.bytes.find_byte(text, at, text.len(), '(')
     if open == text.len() { return .Some(open) }

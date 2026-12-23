@@ -101,6 +101,25 @@ test "an assertion that fails or a helper that checks is not always passing" {
     assert reasons("src/a.rs", "#[test]\nfn a() { inner(); assert!(true); }\nfn inner() { assert_eq!(b(), 1); }\n") == []
 }
 
+test "a Rust test can fail through what it returns" {
+    assert reasons("src/a.rs", "#[test]\nfn a() -> Result<(), ()> { Err(()) }\n") == []
+    assert reasons("src/a.rs", "#[test]\nfn a() -> Result<(), E> { b() }\n") == []
+    assert reasons("src/a.rs", "#[test]\nfn a() -> Result<(), E> { b(); Ok(()) }\n") == [.AssertsNothing]
+}
+
+test "a Lua helper that checks counts for its tests" {
+    for helper in ["local function help() if a then b() end assert.is_true(c) end", "function M.help() assert(c) end", "local help = function() assert(c) end"] {
+        assert reasons("test/a_spec.lua", "$helper\nit('a', function() M.help() end)\nit('b', function() b() end)\n") == [.AssertsNothing]
+    }
+}
+
+test "a digit separator does not hide the next test" {
+    for path in ["test/a.cc", "test/a.c"] {
+        let survey = survey_one(path, "TEST(A, First) { EXPECT_EQ(1'000'000, n); }\nTEST(A, Second) { EXPECT_EQ(u8'a', n); }\n")
+        assert "$path ${survey.tests}" == "$path 2"
+    }
+}
+
 test "a file that is only built for tests is all tests" {
     assert test_lines("src/a.rs", "#![cfg(test)]\nfn help() {}\n") == (0, 2)
     assert test_lines("src/a.rs", "#![no_std]\nfn a() {}\n") == (2, 0)

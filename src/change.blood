@@ -50,15 +50,14 @@ priv fn content_hash(bytes: [u8]) -> u64 {
 pub fn Change.between(old: Reading, new: Reading) -> Change {
     let old_files = by_path(old)
     let new_files = by_path(new)
+    let new_paths: Set<str> = Set.new()
+    for report in new.reports { let _ = new_paths.insert(report.path.clone()) }
     let old_reports: Map<str, u64> = Map.new()
     let movable: Map<u64, Vec<u64>> = Map.new()
     for i in 0..old.reports.len() {
         let path = old.reports[i].path.clone()
-        if !new_files.contains_str(path) {
-            let hash = content_hash(old.snapshot.files[old_files.get_str(path) ?? continue].bytes)
-            let same = movable.lookup(hash) ?? []
-            same.push(i)
-            movable.insert(hash, same)
+        if !new_paths.contains_str(path) {
+            movable.push_entry(content_hash(old.snapshot.files[old_files.get_str(path) ?? continue].bytes), i)
         }
         old_reports.insert(path, i)
     }
@@ -84,7 +83,7 @@ pub fn Change.between(old: Reading, new: Reading) -> Change {
         }
     }
     for i in 0..old.reports.len() {
-        if moved.contains(i) || new_files.contains_str(old.reports[i].path) { continue }
+        if moved.contains(i) || new_paths.contains_str(old.reports[i].path) { continue }
         let before: [u8] = old.snapshot.files[old_files.get_str(old.reports[i].path) ?? continue].bytes.view_of()
         change.record(old.reports[i].path, old.reports[i].marks, before, [], nothing)
     }

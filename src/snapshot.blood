@@ -24,6 +24,22 @@ priv enum EntryUse { Skip, Keep }
 @derive(Copy, Eq)
 priv enum Progress { Reading, Ended }
 
+priv enum Root {
+    Unseen
+    Shared { prefix: str }
+    Mixed
+}
+
+priv fn Root.with(move r: Root, path: str) -> Root {
+    let slash = path.find("/") ?? path.len()
+    let top = "${path[..slash]}/"
+    match move r {
+        .Unseen => .Shared(top)
+        .Shared { prefix } => if prefix == top { .Shared(move prefix) } else { .Mixed }
+        .Mixed => .Mixed
+    }
+}
+
 pub struct Unpacker {
     priv packing: Packing
     priv decoder: std.compress.gzip.Decoder
@@ -31,6 +47,7 @@ pub struct Unpacker {
     priv plain: Vec<u8>
     priv entry: EntryUse
     priv progress: Progress
+    priv root: Root
     priv snapshot: Snapshot
 }
 
@@ -42,6 +59,7 @@ pub fn Unpacker.new() -> Unpacker {
         plain: [],
         entry: .Skip,
         progress: .Reading,
+        root: .Unseen,
         snapshot: Snapshot {},
     }
 }
@@ -77,6 +95,7 @@ priv fn Unpacker.take_entries(mut u: Unpacker, languages: Languages) fails { Err
                 return
             }
             .Entry { header } => {
+                u.root = std.mem.replace(mut u.root, .Mixed).with(header.path)
                 let is_wanted = header.kind is .Regular && is_countable(languages, header.path)
                 u.entry = if is_wanted && header.size <= MAX_FILE_BYTES { .Keep } else { .Skip }
                 if u.entry is .Keep {
@@ -107,20 +126,16 @@ pub fn Unpacker.finish(move u: Unpacker, languages: Languages) -> Snapshot fails
         if !((try u.reader.next()) is .Ok(.End)) { fail Error { message: "the archive is incomplete" } }
     }
     let snapshot = move u.snapshot
-    drop_shared_root(mut snapshot.files)
+    if u.root is .Shared(prefix) {
+        for file in mut snapshot.files {
+            if file.path.starts_with(prefix) { file.path = file.path[prefix.len()..].clone() }
+        }
+    }
     snapshot
 }
 
 pub fn is_countable(languages: Languages, path: str) -> bool {
     languages.of_path(path) is .Some(_) || !file_name(path).contains(".")
-}
-
-priv fn drop_shared_root(mut files: Vec<SourceFile>) {
-    if files.is_empty() { return }
-    let slash = files[0].path.find("/") ?? return
-    let root = files[0].path[..slash + 1].clone()
-    if !files.all({ file => file.path.starts_with(root) }) { return }
-    for file in mut files { file.path = file.path[root.len()..].clone() }
 }
 
 pub fn read_archive(languages: Languages, path: str) -> Snapshot needs { std.sys.Fs } fails { Error } {
@@ -203,6 +218,15 @@ test "an archive reads the same however it arrives" {
         assert unpack_in_pieces(plain, piece) == "src/a.rs=a;"
         assert unpack_in_pieces(packed, piece) == "src/a.rs=a;"
     }
+}
+
+test "a folder is only dropped when the whole archive is in it" {
+    let packed: Vec<u8> = []
+    let writer = tar.Writer.with_options(tar.Options.raw())
+    writer.write_entry(tar.Header.file("tests/a.py", 2), b"a\n", mut packed)?
+    writer.write_entry(tar.Header.file("logo.png", 3), b"abc", mut packed)?
+    writer.finish(mut packed)?
+    assert unpack_in_pieces(packed, 512) == "tests/a.py=a\n"
 }
 
 test "a cut-off archive is refused" {

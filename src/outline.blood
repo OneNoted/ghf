@@ -170,7 +170,8 @@ priv fn find_routine(text: [u8], code: Code, dialect: Dialect, i: u64, scope: u6
         .Rust => find_rust(text, code, i)
         .Zig => find_zig(text, code, i)
         .Blood => find_blood(text, code, i)
-        .Script | .Lua => find_script(text, code, i)
+        .Script => find_script(text, code, i)
+        .Lua => if find_lua_function(text, code, i) is .Some(found) { .Some(found) } else { find_script(text, code, i) }
         .Python => find_python(text, code, i, scope, in_tests)
         .Ruby | .Elixir => find_by_end(text, code, dialect, i)
         .D => find_d(text, code, i)
@@ -218,9 +219,16 @@ priv fn find_rust(text: [u8], code: Code, i: u64) -> Option<Found> {
     if !has_marker(text, code, start, i, "test rstest test_case proptest", b"[:") { return .Some(braced(code, .Helper, i + 1, open)) }
     let found = braced(code, .Test, i + 1, open)
     found.start = start
-    found.checks = has_marker(text, code, start, i, "should_panic", b"[")
+    found.checks = has_marker(text, code, start, i, "should_panic", b"[") || returns_outcome(text, code, i + 2, open)
     if has_marker(text, code, start, i, "ignore", b"[") { found.role = .Skipped }
     .Some(found)
+}
+
+priv fn returns_outcome(text: [u8], code: Code, params: u64, open: u64) -> bool {
+    if params >= open || !is_at(text, code, code.partners[params] + 1, b"-") { return false }
+    let close = code.partners[open]
+    let ends_well = close >= open + 6 && is_at(text, code, close - 5, b"Ok") && is_at(text, code, close - 3, b"(") && is_at(text, code, close - 2, b")")
+    !ends_well
 }
 
 priv fn statement_end(text: [u8], code: Code, from: u64) -> u64 {
@@ -257,6 +265,31 @@ priv fn find_blood(text: [u8], code: Code, i: u64) -> Option<Found> {
     let found = braced(code, .Test, i + 1, block_from(text, code, i + 2)?)
     found.start = item_start(text, code, i)
     .Some(found)
+}
+
+priv fn find_lua_function(text: [u8], code: Code, i: u64) -> Option<Found> {
+    if !is_at(text, code, i, b"function") { return .None }
+    let name = i + 1
+    while is_at(text, code, name + 1, b".") || is_at(text, code, name + 1, b":") { name += 2 }
+    let params = if is_at(text, code, name, b"(") { name } else { name + 1 }
+    if params == name {
+        if i < 2 || !follows(text, code, i, b"=") { return .None }
+        name = i - 2
+    }
+    if !is_kind(code, name, .Word) || !is_at(text, code, params, b"(") { return .None }
+    let from = code.partners[params] + 1
+    let end = lua_end(text, code, from)
+    .Some(Found { role: .Helper, start: i, name, from, to: end, end })
+}
+
+priv fn lua_end(text: [u8], code: Code, from: u64) -> u64 {
+    let depth: u64 = 1
+    for i in from..code.tokens.len() {
+        if is_any(text, code, i, "function if do") { depth += 1 }
+        if is_at(text, code, i, b"end") { depth -= 1 }
+        if depth == 0 { return i }
+    }
+    code.tokens.len()
 }
 
 priv fn find_script(text: [u8], code: Code, i: u64) -> Option<Found> {
@@ -459,7 +492,7 @@ priv fn is_check(text: [u8], code: Code, i: u64) -> bool {
 
 priv fn stops_on_error(text: [u8], code: Code, dialect: Dialect, i: u64) -> bool {
     match dialect {
-        .Rust => is_at(text, code, i, b"?") || is_any(text, code, i, "unwrap unwrap_err")
+        .Rust => is_at(text, code, i, b"?") || is_any(text, code, i, "unwrap unwrap_err Err bail")
         .Blood => is_at(text, code, i, b"?")
         .Zig | .Swift => is_at(text, code, i, b"try")
         .Script => is_at(text, code, i, b"done")
