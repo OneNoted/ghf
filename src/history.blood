@@ -77,34 +77,74 @@ priv fn local_git(env: Vec<str>, folder: str, args: Vec<str>) -> str needs { std
     std.text.from_utf8_lossy(finished.output).trim()
 }
 
-priv fn resolve_local(env: Vec<str>, folder: str, name: str) -> str needs { std.sys.Process } fails { Error } {
+priv fn find_local(env: Vec<str>, folder: str, name: str) -> Option<str> needs { std.sys.Process } fails { Error } {
     let _ = local_git(env, folder, ["rev-parse", "--git-dir"])?
     let finished = run_git(env, ["-C", folder.clone(), "rev-parse", "--verify", "--quiet", "--end-of-options", "$name^{commit}"])?
-    if !finished.is_ok { fail Error { message: "$folder has no commit, branch or tag called '${clean(name)}'" } }
+    if finished.is_ok { .Some(std.text.from_utf8_lossy(finished.output).trim()) } else { .None }
+}
+
+priv fn resolve_local(env: Vec<str>, folder: str, name: str) -> str needs { std.sys.Process } fails { Error } {
+    find_local(env, folder, name)? ?? fail Error { message: "$folder has no commit, branch or tag called '${clean(name)}'" }
+}
+
+priv fn split_local(env: Vec<str>, folder: str, from: str, to: str) -> str needs { std.sys.Process } fails { Error } {
+    let start = resolve_local(env, folder, from)?
+    let end = resolve_local(env, folder, to)?
+    let finished = run_git(env, ["-C", folder.clone(), "merge-base", start, end])?
+    if !finished.is_ok { fail Error { message: "${clean(from)} and ${clean(to)} share no history" } }
     std.text.from_utf8_lossy(finished.output).trim()
 }
 
-pub fn read_github(languages: Languages, repo: Repo, names: Vec<str>) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Error } {
-    let credential = Credential.find()
-    let ids: Vec<str> = []
-    for name in names { ids.push(if is_commit(name) { name.clone() } else { resolve_commit(repo, name, credential)? }) }
-    let history = History.open(git_env(.None))?
-    defer history.remove()
-    history.fetch(repo, ids, credential)?
+priv fn History.read_each(h: History, languages: Languages, ids: Vec<Option<str>>, subfolder: str) -> Vec<Commit> needs { std.sys.Process } fails { Error } {
     let commits: Vec<Commit> = []
-    for id in ids { commits.push(Commit { id: .Some(id.clone()), snapshot: history.read(languages, id, "")? }) }
+    for id in ids {
+        let snapshot = if id is .Some(commit) { h.read(languages, commit, subfolder)? } else { Snapshot {} }
+        commits.push(Commit { id: id.clone(), snapshot: move snapshot })
+    }
     commits
 }
 
-pub fn read_local(languages: Languages, folder: str, names: Vec<str>) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Error } {
+pub fn read_github(languages: Languages, repo: Repo, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Error } {
+    let credential = Credential.find()
+    let ids: Vec<Option<str>> = match view {
+        .Now => [.Some(resolve_commit(repo, "HEAD", credential)?)]
+        .At { name } => [.Some(resolve_commit(repo, name, credential)?)]
+        .Between { from, to } => [.Some(resolve_commit(repo, from, credential)?), .Some(resolve_commit(repo, to, credential)?)]
+        .SinceSplit { from, to } => [.Some(find_split(repo, from, to, credential)?), .Some(resolve_commit(repo, to, credential)?)]
+        .Last { count, to } => {
+            let end = resolve_commit(repo, to, credential)?
+            [find_commit(repo, "$end~$count", credential)?, .Some(end)]
+        }
+    }
+    let history = History.open(git_env(.None))?
+    defer history.remove()
+    let known: Vec<str> = []
+    for id in ids {
+        if id is .Some(commit) { known.push(commit.clone()) }
+    }
+    history.fetch(repo, known, credential)?
+    history.read_each(languages, ids, "")?
+}
+
+pub fn read_local(languages: Languages, folder: str, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Error } {
     let env = git_env(.None)
-    let ids: Vec<str> = []
-    for name in names { ids.push(resolve_local(env, folder, name)?) }
+    let ids: Vec<Option<str>> = match view {
+        .Now => [.Some(resolve_local(env, folder, "HEAD")?)]
+        .At { name } => [.Some(resolve_local(env, folder, name)?)]
+        .Between { from, to } => [.Some(resolve_local(env, folder, from)?), .Some(resolve_local(env, folder, to)?)]
+        .SinceSplit { from, to } => [.Some(split_local(env, folder, from, to)?), .Some(resolve_local(env, folder, to)?)]
+        .Last { count, to } => {
+            let end = resolve_local(env, folder, to)?
+            let start = find_local(env, folder, "$end~$count")?
+            if start is .None && local_git(env, folder, ["rev-parse", "--is-shallow-repository"])? == "true" {
+                fail Error { message: "$folder holds only part of its history; run `git fetch --unshallow` first" }
+            }
+            [start, .Some(end)]
+        }
+    }
     let subfolder = local_git(env, folder, ["rev-parse", "--show-prefix"])?
     let history = History.open(env)?
     defer history.remove()
     history.borrow(folder)?
-    let commits: Vec<Commit> = []
-    for id in ids { commits.push(Commit { id: .Some(id.clone()), snapshot: history.read(languages, id, subfolder)? }) }
-    commits
+    history.read_each(languages, ids, subfolder)?
 }

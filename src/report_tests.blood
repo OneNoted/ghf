@@ -114,3 +114,16 @@ test "a change adds up to the difference between two reports" {
         assert before.of(part) + delta.added == after.of(part) + delta.removed
     }
 }
+
+test "a useless test is new once, wherever its file goes" {
+    let old = read_files([
+        ("tests/test_a.py", "class TestA:\n    def test_a(self):\n        pass\n\nclass TestB:\n    def test_a(self):\n        assert b()\n"),
+        ("tests/test_old.py", "def test_c():\n    pass\n"),
+    ])
+    let new = read_files([
+        ("tests/test_a.py", "class TestA:\n    def test_a(self):\n        pass\n\nclass TestB:\n    def test_a(self):\n        pass\n"),
+        ("tests/test_new.py", "def test_c():\n    pass\n"),
+    ])
+    let found = Change.between(old, new).useless
+    assert ["${each.path}:${each.line}" for each in found] == ["tests/test_a.py:6"]
+}

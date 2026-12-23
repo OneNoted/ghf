@@ -23,6 +23,7 @@ pub struct UselessTest {
     pub path: str
     pub line: u64
     pub name: str
+    pub scope_header: u64
     pub reason: Reason
 }
 
@@ -69,6 +70,7 @@ pub fn Survey.of(files: Vec<FileReport>) -> Survey {
                 path: file.path.clone(),
                 line: routine.first_line + 1,
                 name: routine.name.clone(),
+                scope_header: routine.scope_header,
                 reason,
             })
         }

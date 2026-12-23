@@ -275,7 +275,7 @@ priv fn delta_cells(screen: Screen, delta: Delta, width: u64) -> str {
 
 pub fn render_change(screen: Screen, h: Heading, change: Change, lists_all: bool) -> str {
     let out = heading(screen, h)
-    if change.files.is_empty() {
+    if change.files.is_empty() && change.cases == (Delta {}) {
         out.push(" No counted lines changed.\n")
         return out
     }

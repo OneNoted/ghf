@@ -55,7 +55,8 @@ pub fn lex(text: [u8], language: LanguageId) -> Source {
                 continue
             }
         }
-        if strings is .Script && c == '/' && expects_value(text, source.tokens) {
+        let closes_tag = cursor.at > 0 && text[cursor.at - 1] == '<'
+        if strings is .Script && c == '/' && !closes_tag && expects_value(text, source.tokens) {
             if regex_end(text, cursor.at) is .Some(end) {
                 source.take(text, mut cursor, end, .Text, .Code)
                 continue
@@ -104,19 +105,27 @@ priv fn comment_end(text: [u8], cursor: Cursor, rule: CommentRule, strings: Stri
     let at = cursor.at
     let may_open = !rule.starts_line || skip_space(text, cursor.line_start) == at
     if may_open {
-        if matches_at(text, at, rule.open) { return .Some(block_end(text, at, rule.open, rule.close, rule.nests)) }
+        if matches_at(text, at, rule.open) {
+            let end = block_end(text, at, rule.open, rule.close, rule.nests)
+            return .Some(if rule.starts_line { line_end(text, end) } else { end })
+        }
+        if rule.style is .Pod && at == cursor.line_start && text[at] == '=' && at + 1 < text.len() && std.text.is_ascii_alpha(text[at + 1]) {
+            return .Some(line_end(text, block_end(text, at, "=", rule.close, false)))
+        }
         if matches_at(text, at, rule.other_open) {
             return .Some(block_end(text, at, rule.other_open, rule.other_close, true))
         }
     }
     if rule.style is .Rem {
-        if !may_open { return .None }
-        let rest = std.text.from_utf8_lossy(text[at..std.num.min(at + 4, text.len())])
-        if (std.text.ascii_lower_str(rest) == rule.line || rest.starts_with(rule.other_line)) {
-            return .Some(line_end(text, at))
-        }
-        return .None
+        let word = if text[at] == '@' { at + 1 } else { at }
+        let after = word + rule.line.len()
+        let is_remark = word < text.len() && matches_any_case(text, word, rule.line) && (after == text.len() || is_space(text[after]))
+        return if may_open && (is_remark || matches_at(text, at, rule.other_line)) { .Some(line_end(text, at)) } else { .None }
     }
+    if rule.style is .Lua && matches_at(text, at, rule.line) && at + 2 < text.len() {
+        if lua_brackets(text, at + 2) is .Some(end) { return .Some(end) }
+    }
+    if rule.style is .Php && matches_at(text, at, b"#[") { return .None }
     if !matches_at(text, at, rule.line) && !matches_at(text, at, rule.other_line) { return .None }
     let is_inside_word = strings is .Shell && at > cursor.line_start && !is_one_of(text[at - 1], b" \t;()|&")
     if is_inside_word || (rule.style is .VimQuote && !may_open) { return .None }
@@ -168,7 +177,7 @@ priv fn expects_value(text: [u8], tokens: [Token]) -> bool {
     }
 }
 
-priv fn regex_end(text: [u8], at: u64) -> Option<u64> {
+pub fn regex_end(text: [u8], at: u64) -> Option<u64> {
     let in_class = false
     let i = at + 1
     while i < text.len() && text[i] != '\n' {

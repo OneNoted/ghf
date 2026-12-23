@@ -47,6 +47,8 @@ priv fn content_hash(bytes: [u8]) -> u64 {
     hash.finish()
 }
 
+priv fn UselessTest.identity(u: UselessTest, path: str) -> str { "$path\n${u.scope_header}\n${u.name}" }
+
 pub fn Change.between(old: Reading, new: Reading) -> Change {
     let old_files = by_path(old)
     let new_files = by_path(new)
@@ -62,6 +64,7 @@ pub fn Change.between(old: Reading, new: Reading) -> Change {
         old_reports.insert(path, i)
     }
     let moved: Set<u64> = Set.new()
+    let came_from: Map<str, str> = Map.new()
     let nothing = std.bytes.Bytes.new()
     let change = Change { lines: LineDelta {}, cases: case_delta(old.reports, new.reports), files: [], useless: [] }
     for report in new.reports {
@@ -78,6 +81,7 @@ pub fn Change.between(old: Reading, new: Reading) -> Change {
         }
         if source is .Some(i) {
             let _ = moved.insert(i)
+            came_from.insert(report.path.clone(), old.reports[i].path.clone())
             change.record(report.path, old.reports[i].marks, after, report.marks, after)
         } else {
             change.record(report.path, [], nothing, report.marks, after)
@@ -90,9 +94,9 @@ pub fn Change.between(old: Reading, new: Reading) -> Change {
     }
     change.files.sort_by { a, b => b.lines.size().cmp(a.lines.size()) }
     let known: Set<str> = Set.new()
-    for each in Survey.of(old.reports).useless { let _ = known.insert("${each.path}\n${each.name}") }
+    for each in Survey.of(old.reports).useless { let _ = known.insert(each.identity(each.path)) }
     for each in Survey.of(new.reports).useless {
-        if !known.contains_str("${each.path}\n${each.name}") { change.useless.push(each.clone()) }
+        if !known.contains_str(each.identity(came_from.lookup_str(each.path) ?? each.path.clone())) { change.useless.push(each.clone()) }
     }
     change
 }

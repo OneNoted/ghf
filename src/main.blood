@@ -6,7 +6,7 @@ priv const AFTER_HELP: str = "Examples:\n  ghf BurntSushi/ripgrep            lin
 @derive(cli.Command)
 priv struct Cli {
     @cli.Command(positional: true, value_name: "REPO", help: "owner/repo, a GitHub address, a folder or a .tar.gz file (default: .)") target: Option<str>
-    @cli.Command(positional: true, value_name: "AT", help: "a branch, tag or commit, or two of them as FROM..TO") at: Option<str>
+    @cli.Command(positional: true, value_name: "AT", help: "a branch, tag or commit, or two as FROM..TO (FROM...TO: since they split)") at: Option<str>
     @cli.Command(short: "n", value_name: "N", help: "show what the last N commits changed") last: Option<u64>
     @cli.Command(short: "t", help: "list every test that looks useless") tests: bool
     @cli.Command(short: "f", help: "list every file") files: bool
@@ -26,9 +26,9 @@ priv fn read_view(c: Cli, found: View) -> View fails { Error } {
     let .Some(count) = c.last else { return view }
     if count == 0 { fail Error { message: "--last needs at least 1 commit" } }
     match view {
-        .Now => .Between { from: "HEAD~$count", to: "HEAD" }
-        .At { name } => .Between { from: "$name~$count", to: name.clone() }
-        .Between { .. } => fail Error { message: "use either --last or FROM..TO, not both" }
+        .Now => .Last { count, to: "HEAD" }
+        .At { name } => .Last { count, to: name.clone() }
+        .Between { .. } | .SinceSplit { .. } | .Last { .. } => fail Error { message: "use either --last or FROM..TO, not both" }
     }
 }
 
@@ -37,16 +37,26 @@ priv fn Commit.short_id(c: Commit) -> Option<str> {
     .Some(id[..std.num.min(id.len(), 12)].clone())
 }
 
-priv fn load(languages: Languages, target: Target, names: Vec<str>) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks } fails { Error } {
+priv fn load(languages: Languages, target: Target, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks } fails { Error } {
     match target {
-        .Github { repo } => read_github(languages, repo, if names.is_empty() { ["HEAD"] } else { names.clone() })?
+        .Github { repo } => read_github(languages, repo, view)?
         .Folder { path } => {
-            if names.is_empty() { [Commit { id: .None, snapshot: read_folder(languages, path) }] } else { read_local(languages, path, names)? }
+            if view is .Now { [Commit { id: .None, snapshot: read_folder(languages, path) }] } else { read_local(languages, path, view)? }
         }
         .Archive { path } => {
-            if !names.is_empty() { fail Error { message: "$path has no history to look through" } }
+            if !(view is .Now) { fail Error { message: "$path has no history to look through" } }
             [Commit { id: .None, snapshot: read_archive(languages, path)? }]
         }
+    }
+}
+
+priv fn describe_view(view: View) -> Option<str> {
+    match view {
+        .Now => .None
+        .At { name } => .Some(name.clone())
+        .Between { from, to } => .Some("$from to $to")
+        .SinceSplit { from, to } => .Some("$to since it split from $from")
+        .Last { count, to } => .Some(if to == "HEAD" { "last ${counted(count, "commit", "commits")}" } else { "last ${counted(count, "commit", "commits")} of $to" })
     }
 }
 
@@ -67,22 +77,18 @@ priv fn run(c: Cli, screen: Screen) -> str needs { std.sys.Fs, std.sys.Env, std.
     let view = read_view(c, found)?
     let languages = Languages.new()
     let title = title_of(target)
-    if view is .Between { from, to } {
-        let commits = load(languages, target, [from.clone(), to.clone()])?
-        let range = "${commits[0].short_id() ?? from}..${commits[1].short_id() ?? to}"
-        let after = (commits.pop() ?? fail Error { message: "nothing to compare" }).read_reports(languages)
-        let before = (commits.pop() ?? fail Error { message: "nothing to compare" }).read_reports(languages)
-        let change = Change.between(before, after)
-        let detail = if c.last is .Some(count) { "last ${counted(count, "commit", "commits")}" } else { "$from to $to" }
-        let h = Heading { title, detail: .Some(detail), commit: .Some(range) }
+    let detail = describe_view(view)
+    let commits = load(languages, target, view)?
+    let last = commits.pop() ?? fail Error { message: "there is nothing to read" }
+    if move (try commits.pop()) is .Ok(first) {
+        let commit: Option<str> = .Some("${first.short_id() ?? "start"}..${last.short_id() ?? "now"}")
+        let change = Change.between(first.read_reports(languages), last.read_reports(languages))
+        let h = Heading { title, detail, commit }
         return if c.json { change_json(h, change) } else { render_change(screen, h, change, c.files) }
     }
-    let name: Option<str> = if view is .At(at) { .Some(at.clone()) } else { .None }
-    let commits = load(languages, target, if name is .Some(at) { [at.clone()] } else { [] })?
-    let commit = commits[0].short_id()
-    let reports = commits[0].snapshot.read_all(languages)
+    let h = Heading { title, detail, commit: last.short_id() }
+    let reports = last.snapshot.read_all(languages)
     let survey = Survey.of(reports)
-    let h = Heading { title, detail: name, commit }
     if c.json { return now_json(h, reports, survey) }
     if c.tests { return render_useless(screen, h, survey) }
     if c.files { return render_files(screen, h, reports) }

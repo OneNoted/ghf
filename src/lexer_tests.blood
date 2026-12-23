@@ -43,3 +43,30 @@ test "a Python docstring is a comment and other block strings are code" {
     assert count_lines("a.py", "def f():\n    \"\"\"Docs\n\n    more\"\"\"\n    return 1\n") == (2, 2, 1)
     assert count_lines("a.py", "x = \"\"\"\n# no\n\"\"\"\n") == (3, 0, 0)
 }
+
+test "each language's own comment forms are comments" {
+    assert count_lines("a.lua", "--[=[ a\nit('x')\n]=]\nx = 1\n") == (1, 3, 0)
+    assert count_lines("a.pl", "=head1 NAME\n\nDon't\n\n=cut\nmy $$a = 1;\n") == (1, 3, 2)
+    assert count_lines("a.raku", "=begin pod\na\n=end pod\nsay 1;\n") == (1, 3, 0)
+    assert count_lines("a.bat", "@rem a\nREM\trem b\nrem\nremove x\n:: c\n") == (1, 4, 0)
+    assert count_lines("a.php", "#[Route('/x')]\n# note\n// note\n") == (1, 2, 0)
+    assert count_lines("build.gradle.kts", "// a\n/* b */\nplugins {}\n") == (1, 2, 0)
+}
+
+test "text that only looks like a string or comment does not swallow the rest" {
+    assert count_lines("a.tsx", "let a = <p>Don't</p>\n// yes\n") == (1, 1, 0)
+    assert count_lines("a.tsx", "let a = b.map(i => <li>{i}</li>)}</ul>; /* c\n*/\n") == (1, 1, 0)
+    assert count_lines("a.ts", "let a = `$${b.replace(/`/g, '')}`\n// yes\n") == (1, 1, 0)
+    assert count_lines("a.cc", "auto a = LR\"(\n/*\n)\";\n// yes\n") == (3, 1, 0)
+    assert count_lines("a.cs", "var a = $$\"{B(c, \"**/*.cs\")}\";\n// yes\n") == (1, 1, 0)
+    assert count_lines("a.cs", "var a = $$@\"{B(\"/*\")}\n{{\";\n// yes\n") == (2, 1, 0)
+    assert count_lines("a.swift", "let a = \"\\(b(\"/*\"))\"\n// yes\n") == (1, 1, 0)
+    assert count_lines("a.kt", "val a = \"$${b(\"/*\")}\"\n// yes\n") == (1, 1, 0)
+    assert count_lines("A.java", "String a = \"$${\" + b + \"/*\";\n// yes\n") == (1, 1, 0)
+}
+
+test "a here-document is code up to its last line" {
+    assert count_lines("a.sh", "cat <<EOF\nDon't\n# no\nEOF\n# yes\n") == (4, 1, 0)
+    assert count_lines("a.sh", "cat <<-'EOF' | b\n\ta\n\tEOF\n# yes\n") == (3, 1, 0)
+    assert count_lines("a.sh", "echo $$((1 << b))\n# yes\n") == (1, 1, 0)
+}

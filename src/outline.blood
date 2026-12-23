@@ -17,6 +17,7 @@ pub struct Routine {
     pub first_line: u64
     pub last_line: u64
     pub scope: u64
+    pub scope_header: u64
     pub body: Body
     pub fingerprint: Option<u64>
 }
@@ -593,6 +594,19 @@ priv fn fingerprint(text: [u8], code: Code, found: Found) -> Option<u64> {
     .Some(hash.finish())
 }
 
+priv fn line_print(text: [u8], code: Code, at: u64) -> u64 {
+    if at >= code.tokens.len() { return 0 }
+    let hash = std.hash.Xxh64.new(0)
+    let i = at
+    while i > 0 && at - i < HEADER_TOKENS && !code.starts_line(i) { i -= 1 }
+    let stop = std.num.min(code.tokens.len(), i + HEADER_TOKENS)
+    while i < stop && code.tokens[i].line <= code.tokens[at].line {
+        hash.update(word_at(text, code, i))
+        i += 1
+    }
+    hash.finish()
+}
+
 priv fn describe(text: [u8], code: Code, dialect: Dialect, scope: u64, found: Found) -> Routine {
     let last = std.num.min(found.end, code.tokens.len() - 1)
     Routine {
@@ -601,6 +615,7 @@ priv fn describe(text: [u8], code: Code, dialect: Dialect, scope: u64, found: Fo
         first_line: code.tokens[found.start].line.to_u64(),
         last_line: code.tokens[last].line.to_u64(),
         scope,
+        scope_header: if found.role is .Test | .Skipped { line_print(text, code, scope) } else { 0 },
         body: if found.role is .Support { .Checks } else { read_body(text, code, dialect, found) },
         fingerprint: if found.role is .Test { fingerprint(text, code, found) } else { .None },
     }

@@ -6,7 +6,7 @@ pub enum Kind { Code, Config, Data, Prose, Text }
 @derive(Copy, Eq, Show, std.arena.Ordinal)
 pub enum Comments {
     None, Apostrophe, Bang, Begin, Block, Cobol, Coffee, D, Dash, FSharp, Hash, HashBlock, HashSlash, Haskell, Julia,
-    Lean, Lisp, Lua, Markup, Paren, Pascal, Percent, PercentBlock, Pod, PowerShell, Rem, Semi, SemiHash, Slash,
+    Lean, Lisp, Lua, Markup, Paren, Pascal, Percent, PercentBlock, Php, Pod, PowerShell, Rem, Semi, SemiHash, Slash,
     SlashLine, SlashNested, Sql, VimQuote,
 }
 
@@ -22,7 +22,7 @@ pub struct CommentRule {
     pub starts_line: bool = false
 }
 
-pub const COMMENT_RULES: [CommentRule; 33] = [
+pub const COMMENT_RULES: [CommentRule; 34] = [
     CommentRule { style: .None },
     CommentRule { style: .Apostrophe, line: "'" },
     CommentRule { style: .Bang, line: "!" },
@@ -40,15 +40,16 @@ pub const COMMENT_RULES: [CommentRule; 33] = [
     CommentRule { style: .Julia, line: "#", open: "#=", close: "=#", nests: true },
     CommentRule { style: .Lean, line: "--", open: "/-", close: "-/", nests: true },
     CommentRule { style: .Lisp, line: ";", open: "#|", close: "|#", nests: true },
-    CommentRule { style: .Lua, line: "--", open: "--[[", close: "]]" },
+    CommentRule { style: .Lua, line: "--" },
     CommentRule { style: .Markup, open: "<!--", close: "-->" },
     CommentRule { style: .Paren, open: "(*", close: "*)", nests: true },
     CommentRule { style: .Pascal, line: "//", open: "{", close: "}", other_open: "(*", other_close: "*)" },
     CommentRule { style: .Percent, line: "%" },
     CommentRule { style: .PercentBlock, line: "%", open: "/*", close: "*/" },
-    CommentRule { style: .Pod, line: "#", open: "=pod", close: "=cut", starts_line: true },
+    CommentRule { style: .Php, line: "#", other_line: "//", open: "/*", close: "*/" },
+    CommentRule { style: .Pod, line: "#", close: "=cut", starts_line: true },
     CommentRule { style: .PowerShell, line: "#", open: "<#", close: "#>" },
-    CommentRule { style: .Rem, line: "rem ", other_line: "::", starts_line: true },
+    CommentRule { style: .Rem, line: "rem", other_line: "::", starts_line: true },
     CommentRule { style: .Semi, line: ";" },
     CommentRule { style: .SemiHash, line: ";", other_line: "#" },
     CommentRule { style: .Slash, line: "//", open: "/*", close: "*/" },
@@ -194,6 +195,8 @@ test "scripts are recognized by their first line" {
     let all = Languages.new()
     let python = all.of_shebang(b"#!/usr/bin/env python3\n")
     assert python is .Some(id) && id.name() == "Python"
+    let raku = all.of_shebang(b"#!/usr/bin/env perl6\n")
+    assert raku is .Some(id) && id.name() == "Raku"
     let blood = all.of_shebang(b"#!/usr/bin/env -S blood run\n")
     assert blood is .Some(id) && id.name() == "Blood"
     assert all.of_shebang(b"plain text") is .None
