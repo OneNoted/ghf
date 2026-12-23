@@ -16,7 +16,7 @@ priv const AFTER_HELP: str = """
     it asserts nothing (even through its helpers), or it copies a test beside it.
     ghf reads the code without running it, so check a test before you delete it.
 
-    Private repositories use GH_TOKEN, GITHUB_TOKEN or `gh auth token`.
+    Private repositories, and facts such as stars, use GH_TOKEN, GITHUB_TOKEN or `gh auth token`.
 
     """
 
@@ -95,7 +95,7 @@ priv fn run(c: Cli, screen: Screen) -> str needs { std.sys.Fs, std.sys.Env, std.
     let title = title_of(target)
     let detail = describe_view(view)
     if view is .Now && target is .Folder(path) {
-        let wants_facts = !c.tests && !c.files && !c.languages && (std.sys.Fs.exists(std.path.join(path, ".git")) ?? false)
+        let wants_facts = (c.json || !(c.tests || c.files || c.languages)) && (std.sys.Fs.exists(std.path.join(path, ".git")) ?? false)
         let env = git_env(.None)
         return scope {
             let asked = fork { ask_folder(path, env, wants_facts) }

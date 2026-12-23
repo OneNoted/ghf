@@ -109,7 +109,8 @@ pub fn render_now(screen: Screen, h: Heading, reports: Vec<FileReport>, survey: 
     let sum = sum_of(reports)
     let whole = sum.total()
     if whole == 0 {
-        out.push(" Nothing to count here.\n")
+        out.push(" Nothing to count here.\n\n")
+        out.push(facts)
         out.push(left_out(screen, reports))
         return out
     }

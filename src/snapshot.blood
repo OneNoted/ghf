@@ -140,7 +140,6 @@ priv fn Unpacker.take_entries(mut u: Unpacker, languages: Languages) fails { Err
                 let is_wanted = header.kind is .Regular && is_countable(languages, header.path)
                 u.entry = if is_wanted && header.size <= MAX_FILE_BYTES { .Keep } else { .Skip }
                 if u.entry is .Keep {
-                    u.make_room(header.size)?
                     u.snapshot.files.push(SourceFile { path: header.path.clone(), bytes: std.bytes.Bytes.with_capacity(header.size) })
                 }
             }
@@ -154,12 +153,11 @@ priv fn Unpacker.take_entries(mut u: Unpacker, languages: Languages) fails { Err
                 if u.entry is .Keep {
                     let last = u.snapshot.files.len() - 1
                     let bytes = std.mem.replace(mut u.snapshot.files[last].bytes, std.bytes.Bytes.new())
-                    let size = bytes.len()
                     if move as_text(move bytes) is .Some(text) {
+                        u.make_room(text.len())?
                         u.snapshot.files[last].bytes = move text
                     } else {
                         u.snapshot.files.truncate(last)
-                        u.kept -= size
                     }
                 }
                 u.entry = .Skip

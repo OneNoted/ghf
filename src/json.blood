@@ -41,12 +41,19 @@ priv struct NotCountedJson {
 }
 
 @derive(std.Json)
+priv struct BusiestJson {
+    name: str
+    commits: u64
+}
+
+@derive(std.Json)
 priv struct FactsJson {
     commits: u64
     commits_this_week: u64
     since: str
     latest_commit: i64
     people: Option<u64>
+    busiest: Option<BusiestJson>
     stars: Option<u64>
     open_issues: Option<u64>
     open_pull_requests: Option<u64>
@@ -119,6 +126,7 @@ priv fn facts_json(f: Facts) -> FactsJson {
         since: f.since.clone(),
         latest_commit: f.latest,
         people: f.people,
+        busiest: if f.busiest is .Some((name, commits)) { .Some(BusiestJson { name: name.clone(), commits }) } else { .None },
         stars: if f.github is .Some(g) { .Some(g.stars) } else { .None },
         open_issues: if f.github is .Some(g) { .Some(g.issues) } else { .None },
         open_pull_requests: if f.github is .Some(g) { .Some(g.pulls) } else { .None },

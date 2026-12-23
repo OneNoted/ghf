@@ -192,3 +192,10 @@ test "a share says how small it is" {
     assert precise_share(1, 2) == "50%"
     assert precise_share(0, 9) == "0%"
 }
+
+test "facts are shown and written even when there is nothing to count" {
+    let h = Heading { title: "a", detail: .None, commit: .None }
+    let survey = Survey { tests: 0, useless: [] }
+    assert render_now(Screen {}, h, [], survey, render_facts(Screen {}, sample_facts(), 10_000_000)).contains("1,234 commits")
+    assert now_json(h, [], survey, .Some(sample_facts())).contains("\"busiest\":{\"name\":\"Ada Lovelace\",\"commits\":40}")
+}
