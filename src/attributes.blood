@@ -1,0 +1,68 @@
+namespace ghf
+
+@derive(Copy)
+pub struct LinguistOverrides {
+    pub generated: Option<bool> = .None
+    pub vendored: Option<bool> = .None
+    pub docs: Option<bool> = .None
+}
+
+@derive(Copy, Eq)
+priv enum Override { Generated, Vendored, Docs }
+
+priv struct AttributeRule {
+    glob: walk.Glob
+    kind: Override
+    value: Option<bool>
+}
+
+pub struct Attributes { priv rules: Vec<AttributeRule> = [] }
+
+pub fn Attributes.parse(text: str) -> Attributes {
+    let found = Attributes {}
+    for line in text.split("\n") {
+        let words = [word.clone() for word in line.replace("\t", " ").trim().split(" ") if !word.is_empty()]
+        if words.is_empty() || words[0].starts_with("#") || words[0].starts_with("[attr]") || words[0].starts_with("!") { continue }
+        for word in words.view_of()[1..] {
+            let (kind, value) = read_override(word) ?? continue
+            found.rules.push(AttributeRule { glob: walk.Glob.parse(words[0]), kind, value })
+        }
+    }
+    found
+}
+
+priv fn read_override(word: str) -> Option<(Override, Option<bool>)> {
+    let equals = word.find("=") ?? word.len()
+    let is_off = word.starts_with("-") || word.ends_with("=false") || word.ends_with("=0")
+    let is_unset = word.starts_with("!")
+    let name = if word.starts_with("-") || is_unset { word[1..equals].clone() } else { word[..equals].clone() }
+    let kind: Override = match name {
+        "linguist-generated" => .Generated
+        "linguist-vendored" => .Vendored
+        "linguist-documentation" => .Docs
+        _ => return .None
+    }
+    .Some((kind, if is_unset { .None } else { .Some(!is_off) }))
+}
+
+pub fn Attributes.overrides_for(a: Attributes, path: str) -> LinguistOverrides {
+    let overrides = LinguistOverrides {}
+    for rule in a.rules {
+        if !rule.glob.matches(path, .File) { continue }
+        match rule.kind {
+            .Generated => { overrides.generated = rule.value }
+            .Vendored => { overrides.vendored = rule.value }
+            .Docs => { overrides.docs = rule.value }
+        }
+    }
+    overrides
+}
+
+test "the last matching rule decides" {
+    let rules = Attributes.parse("# notes\n*.ts\tlinguist-generated text=auto\nsrc/*.ts -linguist-generated\nlib/** linguist-vendored=true\nold.c linguist-vendored=false\n")
+    assert rules.overrides_for("web/a.ts").generated is .Some(true)
+    assert rules.overrides_for("src/a.ts").generated is .Some(false)
+    assert rules.overrides_for("lib/a/b.c").vendored is .Some(true)
+    assert rules.overrides_for("lib/old.c").vendored is .Some(false)
+    assert rules.overrides_for("a.c").vendored is .None
+}

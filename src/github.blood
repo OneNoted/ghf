@@ -1,0 +1,142 @@
+namespace ghf
+
+pub struct Repo {
+    pub owner: str
+    pub name: str
+}
+
+pub fn Repo.full_name(r: Repo) -> str { "${r.owner}/${r.name}" }
+
+pub struct Credential { priv secret: str }
+
+pub fn Credential.find() -> Option<Credential> needs { std.sys.Env, std.sys.Process } {
+    for name in ["GH_TOKEN", "GITHUB_TOKEN"] {
+        if std.sys.Env.var(name) is .Some(value) {
+            if Credential.parse(value) is .Some(token) { return .Some(token) }
+        }
+    }
+    let finished = run_program(Program { name: "gh", args: ["auth", "token", "--hostname", "github.com"] }) ?? return .None
+    if finished.is_ok { Credential.parse(std.text.from_utf8_lossy(finished.output)) } else { .None }
+}
+
+priv fn Credential.parse(text: str) -> Option<Credential> {
+    let secret = text.trim()
+    if secret.is_empty() { return .None }
+    for i in 0..secret.len() {
+        let c = secret.byte(i)
+        if c <= ' ' || c > '~' || c == '"' || c == '\\' { return .None }
+    }
+    .Some(Credential { secret })
+}
+
+// curl reads its settings from standard input, so the token never shows up in the process list: https://curl.se/docs/manpage.html#-K
+priv fn curl_settings(url: str, accept: str, credential: Option<Credential>) -> str {
+    let settings = "url = \"$url\"\nheader = \"Accept: $accept\"\nuser-agent = \"ghf\"\n"
+    if credential is .Some(found) { settings.push("header = \"Authorization: Bearer ${found.secret}\"\n") }
+    settings
+}
+
+priv const CURL_ARGS: [str; 18] = [
+    "-q", "--config", "-", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https",
+    "--max-redirs", "5", "--connect-timeout", "15", "--max-time", "60", "--write-out", "\n%{http_code} %header{x-ratelimit-remaining}",
+]
+
+pub fn Credential.git_header(c: Credential) -> str {
+    "Authorization: Basic ${std.enc.base64_str("x-access-token:${c.secret}", .Standard)}"
+}
+
+pub fn encode_ref(name: str) -> str {
+    let out: str = ""
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if std.text.is_ascii_alnum(c) || is_one_of(c, b"-._~/") {
+            out.push(name[i..i + 1])
+        } else {
+            out.push("%${std.text.ascii_upper_str(std.text.to_hex([c]))}")
+        }
+    }
+    out
+}
+
+priv fn call_api(path: str, accept: str, what: str, credential: Option<Credential>) -> Option<str> needs { std.sys.Process } fails { Error } {
+    let input = curl_settings("https://api.github.com$path", accept, credential)
+    let finished = run_program(Program { name: "curl", args: [arg.clone() for arg in CURL_ARGS], input })?
+    if !finished.is_ok { fail Error { message: "could not reach GitHub: ${finished.complaint}" } }
+    let text = std.text.from_utf8_lossy(finished.output)
+    let split = text.rfind("\n") ?? 0
+    let answer = text[split..].trim()
+    let status = answer[..answer.find(" ") ?? answer.len()].clone()
+    match status {
+        "200" => .Some(text[..split].clone())
+        "404" | "422" => .None
+        _ => fail Error { message: refusal(status, answer.ends_with(" 0"), what, credential) }
+    }
+}
+
+priv fn hint_for(credential: Option<Credential>) -> str {
+    if credential is .Some(_) { "" } else { "; for a private repository, set GH_TOKEN or run `gh auth login`" }
+}
+
+priv fn refusal(status: str, is_used_up: bool, what: str, credential: Option<Credential>) -> str {
+    if status == "429" || (status == "403" && is_used_up) { return "GitHub's rate limit is used up${hint_for(credential)}" }
+    match status {
+        "409" => "$what is empty"
+        "401" => "GitHub rejected your token"
+        "403" => "GitHub refused access to $what; your token may lack permission${hint_for(credential)}"
+        _ => "GitHub answered with HTTP $status for $what"
+    }
+}
+
+priv fn place_of(repo: Repo, name: str) -> str { if name == "HEAD" { repo.full_name() } else { "$name in ${repo.full_name()}" } }
+
+pub fn find_commit(repo: Repo, name: str, credential: Option<Credential>) -> Option<str> needs { std.sys.Process } fails { Error } {
+    if is_commit(name) { return .Some(name.clone()) }
+    let path = "/repos/${repo.full_name()}/commits/${encode_ref(name)}"
+    let .Some(answer) = call_api(path, "application/vnd.github.sha", place_of(repo, name), credential)? else { return .None }
+    let commit = answer.trim()
+    if !is_commit(commit) { fail Error { message: "GitHub gave an unexpected answer for ${place_of(repo, name)}" } }
+    .Some(commit)
+}
+
+pub fn resolve_commit(repo: Repo, name: str, credential: Option<Credential>) -> str needs { std.sys.Process } fails { Error } {
+    find_commit(repo, name, credential)? ?? fail Error { message: "${place_of(repo, name)} was not found${hint_for(credential)}" }
+}
+
+@derive(std.Json)
+priv struct BaseJson { sha: str }
+
+@derive(std.Json)
+priv struct CompareJson { merge_base_commit: BaseJson }
+
+pub fn find_split(repo: Repo, from: str, to: str, credential: Option<Credential>) -> str needs { std.sys.Process } fails { Error } {
+    let what = "$from...$to in ${repo.full_name()}"
+    let path = "/repos/${repo.full_name()}/compare/${encode_ref(from)}...${encode_ref(to)}?per_page=1&page=2"
+    let answer = call_api(path, "application/vnd.github+json", what, credential)? ?? fail Error { message: "$what was not found${hint_for(credential)}" }
+    let compared = std.json.decode<CompareJson>(answer) catch { _ => fail Error { message: "GitHub gave an unexpected answer for $what" } }
+    compared.merge_base_commit.sha.clone()
+}
+
+pub fn is_commit(text: str) -> bool {
+    if text.len() != 40 { return false }
+    for i in 0..40 {
+        if !std.text.is_ascii_hexdigit(text.byte(i)) { return false }
+    }
+    true
+}
+
+test "a ref is escaped for a web address" {
+    assert encode_ref("feature/a b?#") == "feature/a%20b%3F%23"
+    assert encode_ref("HEAD~20") == "HEAD~20"
+}
+
+test "a refusal says what to do about it" {
+    assert refusal("403", true, "a/b", .None).starts_with("GitHub's rate limit is used up; for a private repository")
+    assert refusal("403", false, "a/b", .Some(Credential { secret: "x" })) == "GitHub refused access to a/b; your token may lack permission"
+    assert refusal("500", false, "a/b", .None) == "GitHub answered with HTTP 500 for a/b"
+}
+
+test "a token that could break out of curl's settings is refused" {
+    assert Credential.parse("ghp_abc\n") is .Some(_)
+    assert Credential.parse("a\"\nurl = \"https://example.com") is .None
+    assert Credential.parse("  ") is .None
+}

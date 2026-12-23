@@ -1,0 +1,255 @@
+namespace ghf
+
+pub struct Error { pub message: str }
+
+pub struct SourceFile {
+    pub path: str
+    pub bytes: std.bytes.Bytes
+}
+
+pub struct Snapshot {
+    pub files: Vec<SourceFile> = []
+}
+
+pub const MAX_FILE_BYTES: u64 = 67_108_864
+priv const MAX_UNPACKED_BYTES: u64 = 17_179_869_184
+priv const UNPACK_STEP: u64 = 1_048_576
+
+@derive(Copy, Eq)
+priv enum Packing { Unknown, Plain, Gzip }
+
+@derive(Copy, Eq)
+priv enum EntryUse { Skip, Keep }
+
+@derive(Copy, Eq)
+priv enum Progress { Reading, Ended }
+
+priv enum Root {
+    Unseen
+    Shared { prefix: str }
+    Mixed
+}
+
+priv fn Root.with(move r: Root, path: str) -> Root {
+    let slash = path.find("/") ?? path.len()
+    let top = "${path[..slash]}/"
+    match move r {
+        .Unseen => .Shared(top)
+        .Shared { prefix } => if prefix == top { .Shared(move prefix) } else { .Mixed }
+        .Mixed => .Mixed
+    }
+}
+
+pub struct Unpacker {
+    priv packing: Packing
+    priv decoder: std.compress.gzip.Decoder
+    priv reader: tar.Reader
+    priv plain: Vec<u8>
+    priv entry: EntryUse
+    priv progress: Progress
+    priv root: Root
+    priv snapshot: Snapshot
+}
+
+pub fn Unpacker.new() -> Unpacker {
+    Unpacker {
+        packing: .Unknown,
+        decoder: std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: MAX_UNPACKED_BYTES }),
+        reader: tar.Reader.with_options(tar.Options { validate_paths: false }),
+        plain: [],
+        entry: .Skip,
+        progress: .Reading,
+        root: .Unseen,
+        snapshot: Snapshot {},
+    }
+}
+
+pub fn Unpacker.push(mut u: Unpacker, languages: Languages, chunk: [u8]) fails { Error } {
+    if chunk.is_empty() || u.progress is .Ended { return }
+    if u.packing is .Unknown { u.packing = if chunk[0] == 0x1f { .Gzip } else { .Plain } }
+    if !(u.packing is .Gzip) {
+        u.reader.push(chunk)
+        u.take_entries(languages)?
+        return
+    }
+    let input = chunk
+    loop {
+        u.plain.clear()
+        let (_, made) = u.decoder.push_bounded(input, UNPACK_STEP, mut u.plain) catch {
+            e => fail Error { message: "the archive is damaged ($e)" }
+        }
+        u.reader.push(u.plain)
+        u.take_entries(languages)?
+        if made < UNPACK_STEP || u.progress is .Ended { break }
+        input = chunk[0..0]
+    }
+}
+
+priv fn Unpacker.take_entries(mut u: Unpacker, languages: Languages) fails { Error } {
+    loop {
+        let step = u.reader.next() catch { e => fail Error { message: "the archive is damaged ($e)" } }
+        match step {
+            .NeedMore => return
+            .End => {
+                u.progress = .Ended
+                return
+            }
+            .Entry { header } => {
+                u.root = std.mem.replace(mut u.root, .Mixed).with(header.path)
+                let is_wanted = header.kind is .Regular && is_countable(languages, header.path)
+                u.entry = if is_wanted && header.size <= MAX_FILE_BYTES { .Keep } else { .Skip }
+                if u.entry is .Keep {
+                    u.snapshot.files.push(SourceFile { path: header.path.clone(), bytes: std.bytes.Bytes.with_capacity(header.size) })
+                }
+            }
+            .Data { at, len } => {
+                if u.entry is .Keep {
+                    let last = u.snapshot.files.len() - 1
+                    u.snapshot.files[last].bytes.push_bytes(u.reader.buffer()[at..at + len])
+                }
+            }
+            .EntryEnd => {
+                if u.entry is .Keep {
+                    let last = u.snapshot.files.len() - 1
+                    if has_bom(u.snapshot.files[last].bytes) { u.snapshot.files[last].bytes = without_bom(u.snapshot.files[last].bytes) }
+                }
+                u.entry = .Skip
+            }
+        }
+    }
+}
+
+pub fn Unpacker.finish(move u: Unpacker, languages: Languages) -> Snapshot fails { Error } {
+    while u.packing is .Gzip && u.progress is .Reading {
+        u.plain.clear()
+        let made = u.decoder.finish_bounded(UNPACK_STEP, mut u.plain) catch { _ => fail Error { message: "the archive is incomplete" } }
+        u.reader.push(u.plain)
+        u.take_entries(languages)?
+        if made < UNPACK_STEP { break }
+    }
+    if u.progress is .Reading {
+        u.reader.finish()
+        if !((try u.reader.next()) is .Ok(.End)) { fail Error { message: "the archive is incomplete" } }
+    }
+    let snapshot = move u.snapshot
+    if u.root is .Shared(prefix) {
+        for file in mut snapshot.files {
+            if file.path.starts_with(prefix) { file.path = file.path[prefix.len()..].clone() }
+        }
+    }
+    snapshot
+}
+
+pub fn is_countable(languages: Languages, path: str) -> bool {
+    languages.of_path(path) is .Some(_) || !file_name(path).contains(".")
+}
+
+pub fn read_archive(languages: Languages, path: str) -> Snapshot needs { std.sys.Fs } fails { Error } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail Error { message: "$path: ${e.kind.message()}" } }
+    let unpacker = Unpacker.new()
+    let from: u64 = 0
+    while from < bytes.len() {
+        let to = std.num.min(from + UNPACK_STEP, bytes.len())
+        unpacker.push(languages, bytes[from..to])?
+        from = to
+    }
+    unpacker.finish(languages)?
+}
+
+priv fn read_source(path: str, name: str) -> Option<SourceFile> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_FILE_BYTES) ?? return .None
+    .Some(SourceFile { path: name.clone(), bytes: if has_bom(bytes) { without_bom(bytes) } else { move bytes } })
+}
+
+pub fn read_folder(languages: Languages, path: str) -> Snapshot needs { std.sys.Fs, std.tasks.Tasks } {
+    let options = walk.Options { hidden: true, sorted: false, ..walk.Options.new([path.clone()]) }
+    let walker = walk.Walk.new(options)
+    let found: Vec<(str, str)> = []
+    while walker.next() is .Some(entry) {
+        if entry.kind is .File && is_countable(languages, entry.rel) { found.push((entry.path.clone(), entry.rel.clone())) }
+    }
+    let read = std.tasks.par_map_dynamic(found, 8) { each =>
+        let (from, name) = each
+        read_source(from, name)
+    }
+    let snapshot = Snapshot {}
+    for each in move read {
+        if move each is .Some(file) { snapshot.files.push(move file) }
+    }
+    snapshot
+}
+
+pub fn Snapshot.read_all(s: Snapshot, languages: Languages) -> Vec<FileReport> needs { std.tasks.Tasks } {
+    let attributes = Attributes {}
+    for file in s.files {
+        if file.path == ".gitattributes" { attributes = Attributes.parse(std.text.from_utf8_lossy(file.bytes)) }
+    }
+    let found = std.tasks.par_map_dynamic(s.files, 8) { file => FileReport.read(languages, attributes, file.path, file.bytes) }
+    let reports: Vec<FileReport> = Vec.with_capacity(found.len())
+    for each in move found {
+        if move each is .Some(report) { reports.push(move report) }
+    }
+    reports.sort_by { a, b => a.path.cmp(b.path) }
+    reports
+}
+
+priv fn unpack_in_pieces(bytes: [u8], piece: u64) -> str {
+    let unpacker = Unpacker.new()
+    let languages = Languages.new()
+    let snapshot = try {
+        let from: u64 = 0
+        while from < bytes.len() {
+            let to = std.num.min(from + piece, bytes.len())
+            unpacker.push(languages, bytes[from..to])?
+            from = to
+        }
+        unpacker.finish(languages)?
+    } catch {
+        Error { message } => return message.clone()
+    }
+    std.text.join(["${file.path}=${std.text.from_utf8_lossy(file.bytes)}" for file in snapshot.files], " ")
+}
+
+priv fn sample_archive() -> Vec<u8> fails { tar.Error } {
+    let out: Vec<u8> = []
+    let writer = tar.Writer.with_options(tar.Options.raw())
+    writer.write_entry(tar.Header.dir("repo-abc"), b"", mut out)?
+    writer.write_entry(tar.Header.file("repo-abc/src/a.rs", 2), b"a;", mut out)?
+    writer.write_entry(tar.Header.file("repo-abc/logo.png", 3), b"abc", mut out)?
+    writer.write_entry(tar.Header.symlink("repo-abc/b.rs", "/etc/passwd"), b"", mut out)?
+    writer.finish(mut out)?
+    out
+}
+
+test "an archive reads the same however it arrives" {
+    let plain = sample_archive()?
+    let packed = std.compress.gzip.compress(plain)
+    for piece in [1u64, 511, 1_000_000] {
+        assert unpack_in_pieces(plain, piece) == "src/a.rs=a;"
+        assert unpack_in_pieces(packed, piece) == "src/a.rs=a;"
+    }
+}
+
+test "a folder is only dropped when the whole archive is in it" {
+    let packed: Vec<u8> = []
+    let writer = tar.Writer.with_options(tar.Options.raw())
+    writer.write_entry(tar.Header.file("tests/a.py", 2), b"a\n", mut packed)?
+    writer.write_entry(tar.Header.file("logo.png", 3), b"abc", mut packed)?
+    writer.finish(mut packed)?
+    assert unpack_in_pieces(packed, 512) == "tests/a.py=a\n"
+}
+
+test "UTF-16 text is stored as UTF-8" {
+    let packed: Vec<u8> = []
+    let writer = tar.Writer.with_options(tar.Options.raw())
+    writer.write_entry(tar.Header.file("r/a.txt", 8), b"\xFF\xFE\x0A\x4E\x0A\x00x\x00", mut packed)?
+    writer.finish(mut packed)?
+    assert unpack_in_pieces(packed, 512) == "a.txt=上\nx"
+}
+
+test "a cut-off archive is refused" {
+    let plain = sample_archive()?
+    assert unpack_in_pieces(plain[..700], 512) == "the archive is incomplete"
+    let packed = std.compress.gzip.compress(plain)
+    assert unpack_in_pieces(packed[..packed.len() / 2], 512) == "the archive is incomplete"
+}

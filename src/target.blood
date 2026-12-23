@@ -1,0 +1,139 @@
+namespace ghf
+
+pub enum Target {
+    Github { repo: Repo }
+    Folder { path: str }
+    Archive { path: str }
+}
+
+pub enum View {
+    Now
+    At { name: str }
+    Between { from: str, to: str }
+    SinceSplit { from: str, to: str }
+    Last { count: u64, to: str }
+}
+
+pub fn parse_repo(text: str) -> Option<Repo> {
+    let slash = text.find("/") ?? return .None
+    let owner = text[..slash].clone()
+    let name = text[slash + 1..].clone()
+    let owner_ok = !owner.is_empty() && owner.len() <= 39 && !owner.starts_with("-") && has_only(owner, "-")
+    let name_ok = !name.is_empty() && name.len() <= 100 && name != "." && name != ".." && has_only(name, "-._")
+    if owner_ok && name_ok { .Some(Repo { owner, name }) } else { .None }
+}
+
+priv fn has_only(text: str, extra: str) -> bool {
+    for i in 0..text.len() {
+        if !std.text.is_ascii_alnum(text.byte(i)) && !is_one_of(text.byte(i), extra) { return false }
+    }
+    true
+}
+
+pub fn parse_url(text: str) -> Option<(Repo, View)> fails { Error } {
+    let rest = text.clone()
+    for prefix in ["https://", "http://", "ssh://git@", "git@"] {
+        if rest.starts_with(prefix) {
+            rest = rest[prefix.len()..].clone()
+            break
+        }
+    }
+    if rest.starts_with("www.github.com/") { rest = rest[4..].clone() }
+    if !rest.starts_with("github.com/") && !rest.starts_with("github.com:") {
+        if rest.len() < text.len() { fail Error { message: "$text is not a GitHub address" } }
+        return .None
+    }
+    let end = rest.len()
+    for i in 0..rest.len() {
+        if is_one_of(rest.byte(i), b"?#") {
+            end = i
+            break
+        }
+    }
+    let path: str = rest[11..end].clone()
+    let parts = path.split("/")
+    while !parts.is_empty() && parts[parts.len() - 1].is_empty() { parts.truncate(parts.len() - 1) }
+    if parts.len() < 2 { fail Error { message: "$text is not a GitHub repository" } }
+    let name = if parts[1].ends_with(".git") { parts[1][..parts[1].len() - 4].clone() } else { parts[1].clone() }
+    let repo = parse_repo("${parts[0]}/$name") ?? fail Error { message: "$text is not a GitHub repository" }
+    if parts.len() == 2 { return .Some((repo, .Now)) }
+    let encoded = std.text.join([part.clone() for part in parts.view_of()[2..]], "/")
+    let bytes = std.enc.percent_decode_bytes(encoded) catch { _ => fail Error { message: "$text is not a GitHub address" } }
+    let tail = std.text.from_utf8_lossy(bytes)
+    for prefix in ["tree/", "commit/", "releases/tag/"] {
+        if tail.starts_with(prefix) { return .Some((repo, .At(check_ref(tail[prefix.len()..].clone())?))) }
+    }
+    if tail.starts_with("compare/") { return .Some((repo, View.parse(tail[8..].clone())?)) }
+    fail Error { message: "ghf can't read $text" }
+}
+
+pub fn View.parse(text: str) -> View fails { Error } {
+    let dots = text.find("..") ?? return .At(check_ref(text)?)
+    let from = check_ref(text[..dots].clone())?
+    let is_split = text[dots..].starts_with("...")
+    let end = if is_split { dots + 3 } else { dots + 2 }
+    let to = if end == text.len() { "HEAD" } else { check_ref(text[end..].clone())? }
+    if is_split { .SinceSplit { from, to } } else { .Between { from, to } }
+}
+
+priv fn check_ref(name: str) -> str fails { Error } {
+    let is_bad = name.is_empty() || name.len() > 255 || name.starts_with("-") || name.starts_with("/") || name.contains("..")
+    for i in 0..name.len() {
+        if name.byte(i) <= ' ' || name.byte(i) == 127 || is_one_of(name.byte(i), b":?*[\\\"") { is_bad = true }
+    }
+    if is_bad { fail Error { message: "'${clean(name)}' is not a branch, tag or commit" } }
+    name.clone()
+}
+
+pub fn Target.parse(text: str) -> (Target, View) needs { std.sys.Fs } fails { Error } {
+    if parse_url(text)? is .Some(found) {
+        let (repo, view) = found
+        return (.Github(repo.clone()), view.clone())
+    }
+    if std.sys.Fs.exists(text) ?? false {
+        let kind = (std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(text)) catch { e => fail Error { message: "$text: ${e.kind.message()}" } }).kind
+        if kind is .Dir { return (.Folder(text.clone()), .Now) }
+        let lower = std.text.ascii_lower_str(text)
+        if lower.ends_with(".tar") || lower.ends_with(".tar.gz") || lower.ends_with(".tgz") { return (.Archive(text.clone()), .Now) }
+        fail Error { message: "$text is a file; ghf reads folders and .tar.gz archives" }
+    }
+    let repo = parse_repo(text) ?? fail Error { message: "there is no folder, archive or GitHub repository called '${clean(text)}'" }
+    (.Github(repo), .Now)
+}
+
+priv fn read_url(text: str) -> str {
+    let found = parse_url(text) ?? return "refused"
+    let .Some((repo, view)) = found else { return "not an address" }
+    match view {
+        .Now => repo.full_name()
+        .At { name } => "${repo.full_name()} at $name"
+        .Between { from, to } => "${repo.full_name()} from $from to $to"
+        .SinceSplit { from, to } => "${repo.full_name()} to $to since it split from $from"
+        .Last { count, to } => "${repo.full_name()} last $count to $to"
+    }
+}
+
+test "GitHub addresses name a repository and a view" {
+    assert read_url("https://github.com/OneNoted/ghf.git") == "OneNoted/ghf"
+    assert read_url("git@github.com:a/b.git") == "a/b"
+    assert read_url("github.com/a/b/tree/feature/x") == "a/b at feature/x"
+    assert read_url("https://www.github.com/a/b/commit/abc123?x=1") == "a/b at abc123"
+    assert read_url("https://github.com/a/b/compare/v1...v2") == "a/b to v2 since it split from v1"
+    assert read_url("https://github.com/a/b/compare/v1..v2") == "a/b from v1 to v2"
+    assert read_url("https://github.com/a/b/tree/fix-%2312") == "a/b at fix-#12"
+    assert read_url("https://github.com/a/b/tree/a%20b") == "refused"
+    assert read_url("www.example.com") == "not an address"
+    assert read_url("www.github.com-backup") == "not an address"
+    assert read_url("https://github.com/a/b/issues") == "refused"
+    assert read_url("https://gitlab.com/a/b") == "refused"
+    assert read_url("a/b") == "not an address"
+}
+
+test "a range has two ends and a ref cannot be an option" {
+    assert (try View.parse("v1..v2")) is .Ok(.Between { .. })
+    assert (try View.parse("v1..")) is .Ok(.Between { .. })
+    assert (try View.parse("main...feature")) is .Ok(.SinceSplit { .. })
+    assert (try View.parse("main")) is .Ok(.At(_))
+    assert (try View.parse("--upload-pack=x")) is .Err(_)
+    assert (try View.parse("a b")) is .Err(_)
+}

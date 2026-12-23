@@ -1,0 +1,28 @@
+Package {
+    name: "ghf"
+    version: "0.2.0"
+    src: "src"
+    entry: "ghf.main"
+    deps: [
+        Dep {
+            name: "diff"
+            source: .Blood
+            allow_ffi: true
+            allow_callbacks: [
+                "blood_diff_abi_version"
+                "blood_diff_lines"
+                "blood_diff_patch"
+                "blood_diff_unified"
+                "blood_differ_free"
+                "blood_differ_lines"
+                "blood_differ_new"
+                "blood_differ_unified"
+                "blood_edit_find"
+                "blood_edit_replace"
+            ]
+        }
+        Dep { name: "tar", source: .Blood }
+        Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
+    ]
+    ffi: Ffi {}
+}

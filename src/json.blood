@@ -1,0 +1,126 @@
+namespace ghf
+
+@derive(std.Json)
+priv struct UselessJson {
+    path: str
+    line: u64
+    name: str
+    reason: str
+    copy_of: Option<u64>
+}
+
+@derive(std.Json, Copy)
+priv struct LinesJson {
+    code: u64
+    tests: u64
+    comments: u64
+    docs: u64
+    examples: u64
+    config: u64
+    total: u64
+}
+
+@derive(std.Json)
+priv struct LanguageJson {
+    name: str
+    files: u64
+    lines: LinesJson
+}
+
+@derive(std.Json)
+priv struct FileJson {
+    path: str
+    language: str
+    lines: LinesJson
+}
+
+@derive(std.Json, Copy)
+priv struct NotCountedJson {
+    fixtures_and_data: u64
+    vendored_or_generated: u64
+}
+
+@derive(std.Json)
+priv struct NowJson {
+    source: str
+    commit: Option<str>
+    lines: LinesJson
+    not_counted: NotCountedJson
+    test_cases: u64
+    useless: Vec<UselessJson>
+    languages: Vec<LanguageJson>
+    files: Vec<FileJson>
+}
+
+@derive(std.Json, Copy)
+priv struct DeltaJson {
+    added: u64
+    removed: u64
+}
+
+@derive(std.Json)
+priv struct FileChangeJson {
+    path: str
+    added: LinesJson
+    removed: LinesJson
+}
+
+@derive(std.Json)
+priv struct ChangeJson {
+    source: str
+    commits: Option<str>
+    added: LinesJson
+    removed: LinesJson
+    test_cases: DeltaJson
+    new_useless: Vec<UselessJson>
+    files: Vec<FileChangeJson>
+}
+
+priv fn useless_json(all: Vec<UselessTest>) -> Vec<UselessJson> {
+    [UselessJson {
+        path: each.path.clone(),
+        line: each.line,
+        name: each.name.clone(),
+        reason: each.reason.label().replace(" ", "_"),
+        copy_of: if each.reason is .CopyOf(line) { .Some(line) } else { .None },
+    } for each in all]
+}
+
+priv fn lines_json(c: Counts) -> LinesJson {
+    LinesJson {
+        code: c.of(.Code),
+        tests: c.of(.Tests),
+        comments: c.of(.Comments),
+        docs: c.of(.Docs),
+        examples: c.of(.Examples),
+        config: c.of(.Config),
+        total: c.total(),
+    }
+}
+
+pub fn now_json(h: Heading, reports: Vec<FileReport>, survey: Survey) -> str {
+    let text = std.json.encode(NowJson {
+        source: h.title.clone(),
+        commit: h.commit.clone(),
+        lines: lines_json(sum_of(reports)),
+        not_counted: NotCountedJson { fixtures_and_data: left_out_lines(reports, .Data), vendored_or_generated: left_out_lines(reports, .Vendored) },
+        test_cases: survey.tests,
+        useless: useless_json(survey.useless),
+        languages: [LanguageJson { name: t.language.name(), files: t.files, lines: lines_json(t.counts) } for t in language_totals(reports)],
+        files: [FileJson { path: r.path.clone(), language: r.language.name(), lines: lines_json(r.counts) } for r in reports if r.counts.total() > 0],
+    })
+    "$text\n"
+}
+
+pub fn change_json(h: Heading, change: Change) -> str {
+    let text = std.json.encode(ChangeJson {
+        source: h.title.clone(),
+        commits: h.commit.clone(),
+        added: lines_json(change.lines.added),
+        removed: lines_json(change.lines.removed),
+        test_cases: DeltaJson { added: change.cases.added, removed: change.cases.removed },
+        new_useless: useless_json(change.useless),
+        files: [FileChangeJson { path: f.path.clone(), added: lines_json(f.lines.added), removed: lines_json(f.lines.removed) } for f in change.files],
+    })
+    "$text\n"
+}

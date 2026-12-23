@@ -1,0 +1,171 @@
+namespace ghf
+
+@derive(Copy, Eq, Ord, Hash, Show, std.arena.Ordinal)
+pub enum Place { Code, Tests, Examples, Docs, Config, Data, Vendored }
+
+pub fn Place.part(p: Place) -> Option<Part> {
+    match p {
+        .Code => .Some(.Code)
+        .Tests => .Some(.Tests)
+        .Examples => .Some(.Examples)
+        .Docs => .Some(.Docs)
+        .Config => .Some(.Config)
+        .Data | .Vendored => .None
+    }
+}
+
+priv const VENDORED_FOLDERS: str = "vendor vendored vendors third_party third-party thirdparty 3rdparty 3rd_party 3rd-party external externals extern deps node_modules bower_components pods carthage godeps dist generated __generated__ .yarn gtest gmock googletest"
+priv const VENDORED_FILES: str = "cargo.lock package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock bun.lock deno.lock composer.lock gemfile.lock pipfile.lock poetry.lock uv.lock go.sum flake.lock mix.lock package.lock package.resolved gradlew gradlew.bat mvnw mvnw.cmd configure config.guess config.sub libtool.m4 aclocal.m4 cpplint.py sqlite3.c sqlite3.h catch.hpp doctest.h jquery.js"
+priv const VENDORED_ENDINGS: str = ".min.js .min.mjs .min.css .pb.go .pb.cc .pb.h _pb2.py _pb2_grpc.py .g.dart .freezed.dart .designer.cs .generated.cs .generated.ts .generated.json .lock.yml .js.map .css.map"
+priv const FIXTURE_FOLDERS: str = "fixtures fixture __fixtures__ testdata test-data test_data __snapshots__ snapshots golden goldens testfixtures test-fixtures test_fixtures"
+priv const TEST_INPUT_FOLDERS: str = "test tests __tests__ e2e"
+priv const AGENT_DOCS: str = "agents claude gemini skill"
+priv const TRANSLATION_FOLDERS: str = "locale locales i18n l10n lang langs translations"
+priv const DATA_ENDINGS: str = ".jsonl .geojson .topojson .har .sarif .tfstate"
+priv const TEST_FOLDERS: str = "test tests __tests__ __test__ spec specs e2e testing testutil testutils test-utils test_utils __mocks__ unittest unittests"
+priv const EXAMPLE_FOLDERS: str = "example examples _examples demo demos sample samples bench benches benchmark benchmarks"
+priv const DOC_FOLDERS: str = "docs documentation man"
+priv const LOOSE_TEXT_FOLDERS: str = "doc docs documentation man prompts"
+
+priv fn any_folder(folders: Vec<str>, words: str) -> bool {
+    folders.any { folder => has_word(words, std.text.ascii_lower_str(folder)) }
+}
+
+priv fn stem(file: str) -> str {
+    let dot = file.rfind(".") ?? return file.clone()
+    if dot == 0 { file.clone() } else { file[..dot].clone() }
+}
+
+priv fn ends_as_test(name: str) -> bool {
+    for ending in ["Test", "Tests", "Spec", "Specs", "TestCase"] {
+        if name.ends_with(ending) && name.len() > ending.len() && !std.text.is_ascii_upper(name.byte(name.len() - ending.len() - 1)) {
+            return true
+        }
+    }
+    for ending in ["_test", "_tests", "_spec", "_unittest", "-test", "-tests", "-spec", ".test", ".tests", ".spec"] {
+        if name.ends_with(ending) { return true }
+    }
+    false
+}
+
+priv fn ends_with_any(file: [u8], endings: str) -> bool {
+    any_word(endings) { ending => file.len() >= ending.len() && matches_at(file, file.len() - ending.len(), ending) }
+}
+
+priv fn folders_of(path: str) -> Vec<str> {
+    let folders = path.split("/")
+    folders.truncate(folders.len() - 1)
+    folders
+}
+
+priv fn in_test_folder(folders: Vec<str>) -> bool { any_folder(folders, TEST_FOLDERS) || folders.any({ folder => ends_as_test(folder) }) }
+
+priv fn is_test_input(folders: Vec<str>, file: str) -> bool {
+    let name = stem(file)
+    if is_doc_name(name) || has_word(AGENT_DOCS, name) { return false }
+    any_folder(folders, TEST_INPUT_FOLDERS) || folders.any { folder => folder.starts_with("test-") || folder.starts_with("test_") }
+}
+
+pub fn is_test_path(path: str) -> bool {
+    if in_test_folder(folders_of(path)) { return true }
+    let name = stem(file_name(path))
+    if name == "test" || name == "tests" || name == "conftest" || name.starts_with("test_") { return true }
+    ends_as_test(name)
+}
+
+pub fn Place.of_file(path: str, kind: Kind, overrides: LinguistOverrides, text: [u8]) -> Place {
+    if (overrides.generated ?? false) || (overrides.vendored ?? false) { return .Vendored }
+    if overrides.docs ?? false { return .Docs }
+    let file = std.text.ascii_lower_str(file_name(path))
+    if (overrides.vendored ?? true) && any_folder(folders_of(path), VENDORED_FOLDERS) { return .Vendored }
+    let may_be_generated = overrides.generated ?? true
+    if may_be_generated && (has_word(VENDORED_FILES, file) || ends_with_any(file, VENDORED_ENDINGS)) { return .Vendored }
+    let place = own_place(path, kind)
+    if may_be_generated && !(place is .Docs | .Data) && is_generated(text) { return .Vendored }
+    if place is .Docs && kind is .Code && !(overrides.docs ?? true) { .Code } else { place }
+}
+
+priv fn own_place(path: str, kind: Kind) -> Place {
+    let folders = folders_of(path)
+    let file = std.text.ascii_lower_str(file_name(path))
+    if kind is .Data || any_folder(folders, FIXTURE_FOLDERS) || ends_with_any(file, DATA_ENDINGS) { return .Data }
+    let is_hidden = folders.any { folder => folder.starts_with(".") }
+    let is_example = !path.contains("src/main/") && any_folder(folders, EXAMPLE_FOLDERS)
+    match kind {
+        .Prose => if is_test_input(folders, file) { .Data } else { .Docs }
+        .Text => {
+            if folders.is_empty() || is_doc_name(stem(file)) || any_folder(folders, LOOSE_TEXT_FOLDERS) { return .Docs }
+            if is_hidden { .Config } else { .Data }
+        }
+        .Config => {
+            if is_hidden { return .Config }
+            if in_test_folder(folders) || any_folder(folders, TRANSLATION_FOLDERS) { return .Data }
+            if is_example { .Examples } else { .Config }
+        }
+        .Code => {
+            if is_hidden { return .Config }
+            if is_test_path(path) { return .Tests }
+            if is_example { return .Examples }
+            if any_folder(folders, DOC_FOLDERS) || path.starts_with("doc/") { return .Docs }
+            if file.starts_with(".") { .Config } else { .Code }
+        }
+        .Data => .Data
+    }
+}
+
+pub fn is_generated(text: [u8]) -> bool {
+    let end = std.num.min(text.len(), 1024)
+    let head = std.text.ascii_lower_str(std.text.from_utf8_lossy(text[..end]))
+    let from: u64 = 0
+    for _ in 0..5 { from = std.num.min(line_end(head, from) + 1, head.len()) }
+    let opening: view str = head[..from]
+    for marker in ["@generated", "do not edit", "code generated", "auto-generated", "autogenerated", "automatically generated", "file is generated", "file was generated"] {
+        if opening.contains(marker) { return true }
+    }
+    false
+}
+
+test "a path decides what a file is for" {
+    assert Place.of_file("src/main.rs", .Code, LinguistOverrides {}, b"") is .Code
+    assert Place.of_file("src/Contest.java", .Code, LinguistOverrides {}, b"") is .Code
+    assert Place.of_file("pkg/server_test.go", .Code, LinguistOverrides {}, b"") is .Tests
+    assert Place.of_file("okhttp/src/jvmTest/kotlin/A.kt", .Code, LinguistOverrides {}, b"") is .Tests
+    assert Place.of_file("Src/Newtonsoft.Json.Tests/Issues/Issue2768.cs", .Code, LinguistOverrides {}, b"") is .Tests
+    assert Place.of_file("web/app.test.tsx", .Code, LinguistOverrides {}, b"") is .Tests
+    assert Place.of_file("test/gtest/gmock-gtest-all.cc", .Code, LinguistOverrides {}, b"") is .Vendored
+    assert Place.of_file("static/app.min.js", .Code, LinguistOverrides {}, b"") is .Vendored
+    assert Place.of_file("tests/fixtures/input.rs", .Code, LinguistOverrides {}, b"") is .Data
+    assert Place.of_file("src/history.rs", .Code, LinguistOverrides {}, b"") is .Code
+    assert Place.of_file("src/main/java/org/samples/Pet.java", .Code, LinguistOverrides {}, b"") is .Code
+    assert Place.of_file("benches/parse.rs", .Code, LinguistOverrides {}, b"") is .Examples
+    assert Place.of_file("README.md", .Prose, LinguistOverrides {}, b"") is .Docs
+    assert Place.of_file(".claude/skills/a/SKILL.md", .Prose, LinguistOverrides {}, b"") is .Docs
+    assert Place.of_file("tests/README.md", .Prose, LinguistOverrides {}, b"") is .Docs
+    assert Place.of_file("tests/format/output.md", .Prose, LinguistOverrides {}, b"") is .Data
+    assert Place.of_file("specs/001-login/plan.md", .Prose, LinguistOverrides {}, b"") is .Docs
+    assert Place.of_file("LICENSE", .Text, LinguistOverrides {}, b"") is .Docs
+    assert Place.of_file("crates/a/LICENSE-MIT.txt", .Text, LinguistOverrides {}, b"") is .Docs
+    assert Place.of_file("docs/ref/settings.txt", .Text, LinguistOverrides {}, b"") is .Docs
+    assert Place.of_file("src/names/UnicodeData.txt", .Text, LinguistOverrides {}, b"") is .Data
+    assert Place.of_file("tests/expected/a.txt", .Text, LinguistOverrides {}, b"") is .Data
+    assert Place.of_file("Cargo.toml", .Config, LinguistOverrides {}, b"") is .Config
+    assert Place.of_file(".github/workflows/test.yml", .Config, LinguistOverrides {}, b"") is .Config
+    assert Place.of_file("examples/a/Cargo.toml", .Config, LinguistOverrides {}, b"") is .Examples
+    assert Place.of_file("tests/a/tsconfig.json", .Config, LinguistOverrides {}, b"") is .Data
+    assert Place.of_file("web/locales/sv.json", .Config, LinguistOverrides {}, b"") is .Data
+    assert Place.of_file("logo.svg", .Data, LinguistOverrides {}, b"") is .Data
+}
+
+test "what a repository says about its files wins" {
+    let ours = LinguistOverrides { vendored: .Some(false), generated: .Some(false) }
+    assert Place.of_file("vendor/ours/a.c", .Code, ours, b"// do not edit\n") is .Code
+    assert Place.of_file("vendor/a.c", .Code, LinguistOverrides {}, b"") is .Vendored
+    assert Place.of_file("lib/a.c", .Code, LinguistOverrides { generated: .Some(true) }, b"") is .Vendored
+    assert Place.of_file("site/a.js", .Code, LinguistOverrides { docs: .Some(true) }, b"") is .Docs
+    assert Place.of_file("docs/a.js", .Code, LinguistOverrides { docs: .Some(false) }, b"") is .Code
+}
+
+test "a generated file says so in its first lines" {
+    assert is_generated(b"// Code generated by protoc. DO NOT EDIT.\npackage a\n")
+    assert !is_generated(b"package a\n\n\n\n\n\n// do not edit\n")
+}

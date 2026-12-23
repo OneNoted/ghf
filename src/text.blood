@@ -1,0 +1,111 @@
+namespace ghf
+
+@inline
+pub fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+@inline
+pub fn is_word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' || c >= 128 }
+
+@inline
+pub fn matches_at(text: [u8], at: u64, pattern: [u8]) -> bool {
+    let n = pattern.len()
+    if n == 0 || at > text.len() || n > text.len() - at { return false }
+    for i in 0..n {
+        if text[at + i] != pattern[i] { return false }
+    }
+    true
+}
+
+pub fn matches_any_case(text: [u8], at: u64, lower: [u8]) -> bool {
+    if lower.len() > text.len() - at { return false }
+    for i in 0..lower.len() {
+        if std.text.ascii_lower(text[at + i]) != lower[i] { return false }
+    }
+    true
+}
+
+@inline
+pub fn is_one_of(c: u8, set: [u8]) -> bool { std.bytes.find_byte(set, 0, set.len(), c) < set.len() }
+
+pub fn any_word(list: [u8], accepts: |[u8]| -> bool) -> bool {
+    let from: u64 = 0
+    while from < list.len() {
+        let end = std.bytes.find_byte(list, from, list.len(), ' ')
+        if accepts(list[from..end]) { return true }
+        from = end + 1
+    }
+    false
+}
+
+pub fn has_word(list: [u8], word: [u8]) -> bool { any_word(list) { each => std.bytes.eq(each, word) } }
+
+pub fn filled_lines(text: [u8]) -> u64 {
+    let lines: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let end = line_end(text, at)
+        if skip_space(text, at) < end { lines += 1 }
+        at = end + 1
+    }
+    lines
+}
+
+pub fn line_end(text: [u8], from: u64) -> u64 { std.bytes.find_byte(text, from, text.len(), '\n') }
+
+pub fn skip_space(text: [u8], from: u64) -> u64 {
+    let i = from
+    while i < text.len() && is_space(text[i]) { i += 1 }
+    i
+}
+
+pub fn find(text: [u8], from: u64, pattern: [u8]) -> Option<u64> {
+    let at = from
+    while at < text.len() {
+        at = std.bytes.find_byte(text, at, text.len(), pattern[0])
+        if matches_at(text, at, pattern) { return .Some(at) }
+        at += 1
+    }
+    .None
+}
+
+pub fn has_bom(bytes: [u8]) -> bool {
+    matches_at(bytes, 0, b"\xEF\xBB\xBF") || matches_at(bytes, 0, b"\xFF\xFE") || matches_at(bytes, 0, b"\xFE\xFF")
+}
+
+pub fn without_bom(bytes: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    if matches_at(bytes, 0, b"\xEF\xBB\xBF") {
+        out.push_bytes(bytes[3..])
+        return out
+    }
+    let little = matches_at(bytes, 0, b"\xFF\xFE")
+    let i: u64 = 2
+    while i + 1 < bytes.len() {
+        let unit = utf16_unit(bytes, i, little)
+        i += 2
+        let scalar = unit
+        if unit >= 0xD800 && unit <= 0xDFFF {
+            scalar = 0xFFFD
+            if unit < 0xDC00 && i + 1 < bytes.len() {
+                let low = utf16_unit(bytes, i, little)
+                if low >= 0xDC00 && low <= 0xDFFF {
+                    scalar = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00)
+                    i += 2
+                }
+            }
+        }
+        let _ = out.push_scalar(scalar)
+    }
+    out
+}
+
+priv fn utf16_unit(bytes: [u8], at: u64, little: bool) -> u32 {
+    if little { std.bytes.load_u16_le(bytes, at).to_u32() } else { std.bytes.load_u16_be(bytes, at).to_u32() }
+}
+
+test "a byte order mark is removed and UTF-16 becomes UTF-8" {
+    assert without_bom(b"\xEF\xBB\xBFhi").to_str()? == "hi"
+    assert without_bom(b"\xFF\xFEh\x00i\x00").to_str()? == "hi"
+    assert without_bom(b"\xFE\xFF\x00h\xD8\x3D\xDE\x00").to_str()? == "h😀"
+    assert !has_bom(b"hi")
+}
