@@ -1,0 +1,132 @@
+namespace ghf
+
+pub struct Facts {
+    pub commits: u64
+    pub this_week: u64
+    pub since: str
+    pub latest: i64
+    pub people: Option<u64> = .None
+    pub busiest: Option<(str, u64)> = .None
+    pub github: Option<GithubFacts> = .None
+}
+
+pub struct GithubFacts {
+    pub stars: u64
+    pub issues: u64
+    pub pulls: u64
+    pub release: Option<str>
+}
+
+priv const WEEK: i64 = 604_800
+priv const LOG_LIMIT_MS: u64 = 1_500
+
+pub fn now() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }
+
+pub fn local_facts(folder: str, env: Vec<str>) -> Option<Facts> needs { std.sys.Process, std.sys.Clock, Stop } {
+    let args: Vec<str> = ["-C", folder.clone(), "-c", "log.showSignature=false", "log", "--format=%ct%x09%cs%x09%aN", "HEAD"]
+    let log = run_briefly(Program { name: "git", args, env: .Some(env.clone()) }, LOG_LIMIT_MS)?
+    read_log(log, now())
+}
+
+priv fn read_log(log: str, now: i64) -> Option<Facts> {
+    let facts = Facts { commits: 0, this_week: 0, since: "", latest: 0 }
+    let people: Map<str, u64> = Map.new()
+    let recent: Map<str, u64> = Map.new()
+    for line in log.split("\n") {
+        let parts = line.split("\t")
+        if parts.len() < 3 { continue }
+        let at = std.num.parse_i64(parts[0]) ?? continue
+        facts.commits += 1
+        if at > facts.latest { facts.latest = at }
+        if facts.since.is_empty() || parts[1] < facts.since { facts.since = parts[1].clone() }
+        add_one(mut people, parts[2])
+        if at > now - WEEK {
+            facts.this_week += 1
+            add_one(mut recent, parts[2])
+        }
+    }
+    if facts.commits == 0 { return .None }
+    facts.people = .Some(people.len())
+    facts.busiest = most_frequent(if recent.len() > 0 { recent } else { people })
+    .Some(move facts)
+}
+
+priv fn most_frequent(counts: Map<str, u64>) -> Option<(str, u64)> {
+    let best: Option<(str, u64)> = .None
+    for i in 0..counts.len() {
+        let count = counts.values_view()[i]
+        if best is .Some((_, most)) && most >= count { continue }
+        best = .Some((counts.keys_view()[i].clone(), count))
+    }
+    best
+}
+
+pub fn since_a_week_before(now: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: (now - WEEK) * 1_000_000_000 }) }
+
+pub fn read_answer(answer: str) -> Facts fails { std.json.Bad, std.Malformed } {
+    let repository = std.json.Cursor.new(answer).field("data")?.field("repository")?
+    let head = repository.field("defaultBranchRef")?.field("target")?
+    let latest = std.time.parse_rfc3339(head.field("committedDate")?.as_str()?)?
+    let created = repository.field("createdAt")?.as_str()?
+    let release = repository.opt_field("latestRelease")?
+    Facts {
+        commits: head.field("history")?.field("totalCount")?.as_u64()?,
+        this_week: head.field("week")?.field("totalCount")?.as_u64()?,
+        since: created[..created.find("T") ?? created.len()].clone(),
+        latest: latest.ns / 1_000_000_000,
+        github: .Some(GithubFacts {
+            stars: repository.field("stargazerCount")?.as_u64()?,
+            issues: repository.field("issues")?.field("totalCount")?.as_u64()?,
+            pulls: repository.field("pullRequests")?.field("totalCount")?.as_u64()?,
+            release: if release is .Some(found) { .Some(found.field("tagName")?.as_str()?) } else { .None },
+        }),
+    }
+}
+
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+pub fn plain_date(date: str) -> str {
+    let parts = date.split("-")
+    if parts.len() != 3 { return date.clone() }
+    let month = std.num.parse_u64(parts[1]) ?? return date.clone()
+    let day = std.num.parse_u64(parts[2]) ?? return date.clone()
+    if month < 1 || month > 12 { return date.clone() }
+    "$day ${MONTHS[month - 1]} ${parts[0]}"
+}
+
+pub fn ago(seconds: i64) -> str {
+    let passed = if seconds > 0 { seconds.to_u64() } else { 0u64 }
+    if passed < 60 { return "just now" }
+    if passed < 3_600 { return "${counted(passed / 60, "minute", "minutes")} ago" }
+    if passed < 86_400 { return "${counted(passed / 3_600, "hour", "hours")} ago" }
+    if passed < 5_184_000 { return "${counted(passed / 86_400, "day", "days")} ago" }
+    if passed < 63_072_000 { return "${counted(passed / 2_592_000, "month", "months")} ago" }
+    "${counted(passed / 31_536_000, "year", "years")} ago"
+}
+
+test "a log says who did what and when" {
+    let now: i64 = 10_000_000
+    let log = "9999000\t2026-12-23\tAda\n9998000\t2026-12-22\tBo\n9997000\t2026-12-22\tAda\n1000\t2020-01-02\tCy\n\n"
+    let facts = read_log(log, now) ?? return assert false
+    assert facts.commits == 4 && facts.this_week == 3 && facts.latest == 9_999_000
+    assert facts.since == "2020-01-02"
+    assert facts.people is .Some(3)
+    assert facts.busiest is .Some((name, count)) && name == "Ada" && count == 2
+    assert read_log("", now) is .None
+}
+
+test "GitHub's answer becomes facts" {
+    let answer = "{\"data\":{\"repository\":{\"stargazerCount\":7,\"createdAt\":\"2026-12-12T01:26:58Z\",\"issues\":{\"totalCount\":2},\"pullRequests\":{\"totalCount\":3},\"latestRelease\":null,\"defaultBranchRef\":{\"target\":{\"committedDate\":\"1970-01-01T00:01:00Z\",\"history\":{\"totalCount\":9},\"week\":{\"totalCount\":4}}}}}}"
+    let facts = read_answer(answer)?
+    assert facts.commits == 9 && facts.this_week == 4 && facts.latest == 60 && facts.since == "2026-12-12"
+    assert facts.github is .Some(found) && found.stars == 7 && found.issues == 2 && found.pulls == 3 && found.release is .None
+    let missing: Option<Facts> = try read_answer("{\"data\":{\"repository\":null}}")
+    assert missing is .None
+}
+
+test "dates and ages are easy to read" {
+    assert plain_date("2026-12-01") == "1 Dec 2026"
+    assert plain_date("soon") == "soon"
+    let ages: Vec<i64> = [0 - 5, 59, 60, 7_200, 86_400, 70 * 86_400, 800 * 86_400]
+    assert [ago(age) for age in ages] == ["just now", "just now", "1 minute ago", "2 hours ago", "1 day ago", "2 months ago", "2 years ago"]
+}

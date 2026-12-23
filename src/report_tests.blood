@@ -27,7 +27,7 @@ priv fn sample() -> Reading {
 test "the report leads with code, tests and useless tests" {
     let reading = sample()
     let h = Heading { title: "a/b", detail: .Some("v1"), commit: .Some("abc") }
-    let text = render_now(Screen {}, h, reading.reports, Survey.of(reading.reports))
+    let text = render_now(Screen {}, h, reading.reports, Survey.of(reading.reports), "")
     assert text == """
          a/b  v1  abc
 
@@ -40,7 +40,7 @@ test "the report leads with code, tests and useless tests" {
 
          ● Zig 46%   ● Python 23%   ● Markdown 15%   ● YAML 15%
 
-         1 of 2 tests look useless
+         1 of 2 tests look useless (50%)
               1  empty           tests/test_b.py:1
 
          Not counted: fixtures and data 1  vendored or generated 1
@@ -55,9 +55,9 @@ test "every report fits a narrow terminal" {
     let new = read_files([(deep, body), ("lib/b.swift", "func b() {}\n"), ("web/c.ts", "let c = 1\n"), ("d.go", "var d = 1\n")])
     let h = Heading { title: "an-organisation-name/a-repository-with-a-long-name", detail: .Some("last 20 commits"), commit: .Some("0123456789ab..0123456789ab") }
     for width in [40u64, 60, 80] {
-        let screen = Screen { width }
+        let screen = Screen { width, is_terminal: true }
         let survey = Survey.of(new.reports)
-        for text in [render_now(screen, h, new.reports, survey), render_change(screen, h, Change.between(old, new), false)] {
+        for text in [render_now(screen, h, new.reports, survey, render_facts(screen, sample_facts(), 10_000_000)), render_change(screen, h, Change.between(old, new), false)] {
             for line in text.split("\n") { assert "$width: $line" == "$width: ${if line.str_width() <= width { line.clone() } else { "too wide" }}" }
         }
     }
@@ -147,4 +147,48 @@ test "tests in classes with braces on their own lines are told apart" {
     let old = read_files([("A.Tests/ATests.cs", "${first}class B\n{\n    [Fact]\n    public void Same() { Assert.True(b()); }\n}\n")])
     let new = read_files([("A.Tests/ATests.cs", "${first}class B\n{\n    [Fact]\n    public void Same() {}\n}\n")])
     assert [each.line for each in Change.between(old, new).useless] == [8u64]
+}
+
+priv fn sample_facts() -> Facts {
+    Facts {
+        commits: 1_234,
+        this_week: 56,
+        since: "2020-01-02",
+        latest: 9_990_000,
+        people: .Some(7),
+        busiest: .Some(("Ada Lovelace", 40)),
+        github: .Some(GithubFacts { stars: 6_406, issues: 845, pulls: 1, release: .Some("v0.0.20") }),
+    }
+}
+
+test "facts about a repository are short lines" {
+    assert render_facts(Screen {}, sample_facts(), 10_000_000) == """
+         1,234 commits   7 people   since 2 Jan 2020   last one 2 hours ago
+         56 this week   40 by Ada Lovelace
+         ★ 6,406   845 open issues   1 pull request   latest release v0.0.20
+
+
+        """
+}
+
+test "a quiet repository names who did the most" {
+    let facts = sample_facts()
+    facts.this_week = 0
+    assert render_facts(Screen {}, facts, 10_000_000).contains(" quiet this week   most by Ada Lovelace, 40\n")
+}
+
+test "a repository without useless tests gets confetti" {
+    let reading = read_files([("tests/test_a.py", "def test_a():\n    assert b()\n")])
+    let h = Heading { title: "a", detail: .None, commit: .None }
+    let plain = render_now(Screen {}, h, reading.reports, Survey.of(reading.reports), "")
+    let party = render_now(Screen { is_terminal: true }, h, reading.reports, Survey.of(reading.reports), "")
+    assert plain.contains(" The only test looks worth keeping  0% useless\n")
+    assert party.split("\n").len() == plain.split("\n").len() + 3
+}
+
+test "a share says how small it is" {
+    assert precise_share(1, 5_000) == "<0.1%"
+    assert precise_share(11, 5_475) == "0.2%"
+    assert precise_share(1, 2) == "50%"
+    assert precise_share(0, 9) == "0%"
 }

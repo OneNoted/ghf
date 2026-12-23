@@ -2,6 +2,7 @@ namespace ghf
 
 pub struct Commit {
     pub id: Option<str>
+    pub facts: Option<Facts> = .None
     pub snapshot: Snapshot
 }
 
@@ -10,7 +11,7 @@ priv struct History {
     env: Vec<str>
 }
 
-priv fn git_env(credential: Option<Credential>) -> Vec<str> needs { std.sys.Env } {
+pub fn git_env(credential: Option<Credential>) -> Vec<str> needs { std.sys.Env } {
     let env: Vec<str> = ["GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "GIT_LITERAL_PATHSPECS=1"]
     for entry in std.sys.Env.vars_bytes() {
         let key = entry.key.to_str() ?? continue
@@ -50,12 +51,17 @@ priv fn History.write(h: History, folder: str, file: str, text: str) needs { std
 
 priv fn History.remove(h: History) needs { std.os.Libc } { std.os.remove_all(h.folder) ?? () }
 
-priv fn History.fetch(h: History, repo: Repo, commits: Vec<str>, credential: Option<Credential>) needs { std.sys.Env, std.sys.Process, Stop } fails { Error } {
-    let args: Vec<str> = ["-C", h.folder.clone(), "-c", "credential.helper=", "fetch", "--quiet", "--depth=1", "--no-tags", "https://github.com/${repo.full_name()}"]
-    args.append_cloned(commits)
-    if run_git(h.env, args)?.is_ok { return }
-    let finished = run_git(git_env(credential), args)?
-    if !finished.is_ok { fail Error { message: "could not download ${repo.full_name()}: ${finished.complaint}" } }
+priv fn History.fetch(h: History, repo: Repo, names: Vec<str>, credential: Option<Credential>) needs { std.sys.Env, std.sys.Process, Status, Stop } fails { Error } {
+    let name = repo.full_name()
+    let args: Vec<str> = ["-C", h.folder.clone(), "-c", "credential.helper=", "fetch", "--progress", "--depth=1", "--no-tags", "https://github.com/$name"]
+    args.append_cloned(names)
+    Status.show(download_line(name, ""))
+    let finished = Finished { is_ok: false, output: std.bytes.Bytes.new(), complaint: "" }
+    for env in [h.env.clone(), git_env(credential)] {
+        finished = follow_program(Program { name: "git", args: args.clone(), env: .Some(env.clone()) }) { told => Status.show(download_line(name, told)) }?
+        if finished.is_ok { break }
+    }
+    if !finished.is_ok { fail Error { message: "could not download $name: ${finished.complaint}" } }
 }
 
 priv fn History.borrow(h: History, folder: str) needs { std.sys.Fs, std.sys.Process, Stop } fails { Error } {
@@ -116,10 +122,31 @@ priv fn History.read_each(h: History, languages: Languages, ids: Vec<Option<str>
     commits
 }
 
-pub fn read_github(languages: Languages, repo: Repo, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, Stop, std.os.Libc } fails { Error } {
+priv fn ask_github(repo: Repo, credential: Option<Credential>) -> Option<Facts> needs { std.sys.Process, std.sys.Clock } {
+    provide { Stop.Never } { github_facts(repo, credential) }
+}
+
+priv fn read_newest(languages: Languages, repo: Repo, credential: Option<Credential>) -> Commit needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, Status, Stop, std.os.Libc, std.tasks.Tasks } fails { Error } {
+    let history = History.open(git_env(.None), "sha1")?
+    defer history.remove()
+    let facts = scope {
+        let asked = fork { ask_github(repo, credential) }
+        if (try history.fetch(repo, ["HEAD"], credential)) is .Err(e) {
+            std.tasks.Task.cancel(move asked)
+            if e.signal is .None { let _ = resolve_commit(repo, "HEAD", credential)? }
+            fail e.clone()
+        }
+        std.tasks.Task.join_ok(move asked)
+    }
+    let id = local_git(history.env, history.folder, ["rev-parse", "FETCH_HEAD"])?
+    Commit { snapshot: history.read(languages, id, "")?, id: .Some(id), facts }
+}
+
+pub fn read_github(languages: Languages, repo: Repo, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, Status, Stop, std.os.Libc, std.tasks.Tasks } fails { Error } {
     let credential = Credential.find()?
+    if view is .Now { return [read_newest(languages, repo, credential)?] }
     let ids: Vec<Option<str>> = match view {
-        .Now => [.Some(resolve_commit(repo, "HEAD", credential)?)]
+        .Now => []
         .At { name } => [.Some(resolve_commit(repo, name, credential)?)]
         .Between { from, to } => [.Some(resolve_commit(repo, from, credential)?), .Some(resolve_commit(repo, to, credential)?)]
         .SinceSplit { from, to } => [.Some(find_split(repo, from, to, credential)?), .Some(resolve_commit(repo, to, credential)?)]

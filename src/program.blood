@@ -18,6 +18,8 @@ priv const STOP_CHECK_NS: u64 = 100_000_000
 
 pub service Stop { fn asked() -> Option<std.sys.Signal> }
 
+pub layer Stop.Never: Stop { fn asked() -> Option<std.sys.Signal> { .None } }
+
 pub layer Stop.OnSignal: Stop needs { std.sys.Signals } fails { Error } {
     let watcher: std.sys.SignalWatcher = open_watcher()?
     defer close_watcher(move watcher)
@@ -82,6 +84,36 @@ pub fn run_program(p: Program) -> Finished needs { std.sys.Process, Stop } fails
     while read_some(mut child, mut output)? > 0 {}
     let exit = wait_for(mut child)?
     finish(move child, exit, move output)
+}
+
+pub fn run_briefly(p: Program, limit_ms: u64) -> Option<str> needs { std.sys.Process, std.sys.Clock, Stop } {
+    let timer = std.time.Timer.start()
+    let child = launch(p) ?? return .None
+    let output = std.bytes.Bytes.new()
+    let is_done = false
+    while !is_done && timer.elapsed_ms() < limit_ms { is_done = (read_some(mut child, mut output) ?? 0) == 0 }
+    std.sys.IoChild.abort(move child)
+    if is_done { .Some(std.text.from_utf8_lossy(output)) } else { .None }
+}
+
+pub fn follow_program(p: Program, tell: |str| -> ()) -> Finished needs { std.sys.Process, Stop } fails { Error } {
+    let child = launch(p)?
+    errdefer std.sys.IoChild.abort(move child)
+    let told = std.bytes.Bytes.new()
+    loop {
+        let got = try child.read_stderr_within(mut told, STOP_CHECK_NS)
+        obey_stop()?
+        match got {
+            .Ok(count) => {
+                if count == 0 { break }
+                tell(std.text.from_utf8_lossy(told))
+            }
+            .Err(e) => if !(e.kind is .TimedOut) { break }
+        }
+    }
+    let exit = wait_for(mut child)?
+    std.sys.IoChild.abort(move child)
+    Finished { is_ok: exit is .Code(0), output: std.bytes.Bytes.new(), complaint: errors_in(std.text.from_utf8_lossy(told)) }
 }
 
 pub fn unpack_program(languages: Languages, p: Program) -> Snapshot needs { std.sys.Process, Stop } fails { Error } {

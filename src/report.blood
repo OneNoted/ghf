@@ -77,7 +77,34 @@ priv fn share(part: u64, whole: u64) -> str {
 
 priv fn is_shown(part: Part, lines: u64) -> bool { lines > 0 || part is .Code | .Tests }
 
-pub fn render_now(screen: Screen, h: Heading, reports: Vec<FileReport>, survey: Survey) -> str {
+priv fn precise_share(part: u64, whole: u64) -> str {
+    let tenths = if whole == 0 { 0 } else { (part * 1_000 + whole / 2) / whole }
+    if tenths == 0 && part > 0 { return "<0.1%" }
+    if tenths % 10 == 0 || tenths >= 100 { share(part, whole) } else { "${tenths / 10}.${tenths % 10}%" }
+}
+
+pub fn render_facts(screen: Screen, facts: Facts, now: i64) -> str {
+    let entries: Vec<str> = [counted(facts.commits, "commit", "commits")]
+    if facts.people is .Some(people) { entries.push(counted(people, "person", "people")) }
+    entries.append_cloned(["since ${plain_date(facts.since)}", "last one ${ago(now - facts.latest)}"])
+    let out = flow(screen, plainly(entries), "   ")
+    let recent: Vec<str> = [if facts.this_week == 0 { "quiet this week" } else { "${grouped(facts.this_week)} this week" }]
+    if facts.busiest is .Some((name, count)) {
+        recent.push(if facts.this_week == 0 { "most by ${clean(name)}, ${grouped(count)}" } else { "${grouped(count)} by ${clean(name)}" })
+    }
+    out.push(flow(screen, plainly(recent), "   "))
+    if facts.github is .Some(found) {
+        let there: Vec<str> = ["★ ${grouped(found.stars)}", counted(found.issues, "open issue", "open issues"), counted(found.pulls, "pull request", "pull requests")]
+        if found.release is .Some(release) { there.push("latest release ${clean(release)}") }
+        out.push(flow(screen, plainly(there), "   "))
+    }
+    out.push("\n")
+    out
+}
+
+priv fn plainly(texts: Vec<str>) -> Vec<(str, str)> { [(text.clone(), text.clone()) for text in texts] }
+
+pub fn render_now(screen: Screen, h: Heading, reports: Vec<FileReport>, survey: Survey, facts: str) -> str {
     let out = heading(screen, h)
     let sum = sum_of(reports)
     let whole = sum.total()
@@ -94,6 +121,7 @@ pub fn render_now(screen: Screen, h: Heading, reports: Vec<FileReport>, survey: 
     }
     out.push(" ${pad_right("Total", 8)}  ${screen.bold(grouped(whole))}  lines\n\n")
     out.push(language_bar(screen, language_totals(reports), whole))
+    out.push(facts)
     out.push(useless_summary(screen, survey))
     out.push(left_out(screen, reports))
     out
@@ -149,8 +177,8 @@ priv fn flow(screen: Screen, entries: Vec<(str, str)>, gap: str) -> str {
 
 priv fn useless_summary(screen: Screen, survey: Survey) -> str {
     if survey.tests == 0 { return " No tests found.\n\n" }
-    if survey.useless.is_empty() { return if survey.tests == 1 { " The only test looks fine\n\n" } else { " None of the ${grouped(survey.tests)} tests look useless\n\n" } }
-    let out = " ${screen.bold(screen.yellow(grouped(survey.useless.len())))} of ${counted(survey.tests, "test looks", "tests look")} useless\n"
+    if survey.useless.is_empty() { return celebration(screen, survey.tests) }
+    let out = " ${screen.bold(screen.yellow(grouped(survey.useless.len())))} of ${counted(survey.tests, "test looks", "tests look")} useless (${precise_share(survey.useless.len(), survey.tests)})\n"
     for reason in REASONS {
         let label = reason.label()
         let count: u64 = 0
@@ -167,6 +195,13 @@ priv fn useless_summary(screen: Screen, survey: Survey) -> str {
     out
 }
 
+priv fn celebration(screen: Screen, tests: u64) -> str {
+    let verdict = if tests == 1 { "The only test looks worth keeping" } else { "All ${grouped(tests)} tests look worth keeping" }
+    let line = " ${screen.bold(screen.green(verdict))}  ${screen.faint("0% useless")}\n"
+    if !screen.is_terminal { return "$line\n" }
+    "${confetti(screen, tests, 0)}${confetti(screen, tests, 1)}$line${confetti(screen, tests, 2)}\n"
+}
+
 priv fn left_out(screen: Screen, reports: Vec<FileReport>) -> str {
     let parts: Vec<(str, str)> = []
     for (place, label) in [(Place.Data, "fixtures and data"), (Place.Vendored, "vendored or generated")] {
@@ -180,7 +215,7 @@ priv fn left_out(screen: Screen, reports: Vec<FileReport>) -> str {
 
 pub fn render_useless(screen: Screen, h: Heading, survey: Survey) -> str {
     let out = heading(screen, h)
-    out.push(" ${counted(survey.useless.len(), "test looks", "tests look")} useless, out of ${grouped(survey.tests)}\n")
+    out.push(" ${counted(survey.useless.len(), "test looks", "tests look")} useless, out of ${grouped(survey.tests)} (${precise_share(survey.useless.len(), survey.tests)})\n")
     for reason in REASONS {
         let label = reason.label()
         let found = [each.clone() for each in survey.useless if each.reason.label() == label]

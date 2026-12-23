@@ -41,9 +41,23 @@ priv struct NotCountedJson {
 }
 
 @derive(std.Json)
+priv struct FactsJson {
+    commits: u64
+    commits_this_week: u64
+    since: str
+    latest_commit: i64
+    people: Option<u64>
+    stars: Option<u64>
+    open_issues: Option<u64>
+    open_pull_requests: Option<u64>
+    latest_release: Option<str>
+}
+
+@derive(std.Json)
 priv struct NowJson {
     source: str
     commit: Option<str>
+    repository: Option<FactsJson>
     lines: LinesJson
     not_counted: NotCountedJson
     test_cases: u64
@@ -98,10 +112,25 @@ priv fn lines_json(c: Counts) -> LinesJson {
     }
 }
 
-pub fn now_json(h: Heading, reports: Vec<FileReport>, survey: Survey) -> str {
+priv fn facts_json(f: Facts) -> FactsJson {
+    FactsJson {
+        commits: f.commits,
+        commits_this_week: f.this_week,
+        since: f.since.clone(),
+        latest_commit: f.latest,
+        people: f.people,
+        stars: if f.github is .Some(g) { .Some(g.stars) } else { .None },
+        open_issues: if f.github is .Some(g) { .Some(g.issues) } else { .None },
+        open_pull_requests: if f.github is .Some(g) { .Some(g.pulls) } else { .None },
+        latest_release: if f.github is .Some(g) { g.release.clone() } else { .None },
+    }
+}
+
+pub fn now_json(h: Heading, reports: Vec<FileReport>, survey: Survey, facts: Option<Facts>) -> str {
     let text = std.json.encode(NowJson {
         source: h.title.clone(),
         commit: h.commit.clone(),
+        repository: if facts is .Some(found) { .Some(facts_json(found)) } else { .None },
         lines: lines_json(sum_of(reports)),
         not_counted: NotCountedJson { fixtures_and_data: left_out_lines(reports, .Data), vendored_or_generated: left_out_lines(reports, .Vendored) },
         test_cases: survey.tests,

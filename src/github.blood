@@ -119,6 +119,23 @@ pub fn find_split(repo: Repo, from: str, to: str, credential: Option<Credential>
     compared.merge_base_commit.sha.clone()
 }
 
+@derive(std.Json)
+priv struct QuestionJson { query: str }
+
+pub fn github_facts(repo: Repo, credential: Option<Credential>) -> Option<Facts> needs { std.sys.Process, std.sys.Clock, Stop } {
+    let token = credential?
+    let since = since_a_week_before(now())
+    let counts = "issues(states:OPEN){totalCount} pullRequests(states:OPEN){totalCount}"
+    let head = "defaultBranchRef{target{... on Commit{committedDate history{totalCount} week:history(since:\"$since\"){totalCount}}}}"
+    let query = "query{repository(owner:\"${repo.owner}\",name:\"${repo.name}\"){stargazerCount createdAt $counts latestRelease{tagName} $head}}"
+    let question = std.json.encode(QuestionJson { query }).replace("\\", "\\\\").replace("\"", "\\\"")
+    let input = "${curl_settings("https://api.github.com/graphql", "application/json", .Some(token.clone()))}data = \"$question\"\n"
+    let args = ["-q", "--config", "-", "--silent", "--fail", "--proto", "=https", "--max-time", "5"]
+    let finished = run_program(Program { name: "curl", args: [arg.clone() for arg in args], input }) ?? return .None
+    if !finished.is_ok { return .None }
+    .Some(read_answer(std.text.from_utf8_lossy(finished.output)) ?? return .None)
+}
+
 pub fn is_commit(text: str) -> bool {
     if text.len() != 40 { return false }
     for i in 0..40 {
