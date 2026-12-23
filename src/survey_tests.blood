@@ -181,3 +181,37 @@ test "a file cut off anywhere can still be read" {
         }
     }
 }
+
+test "no test is lost to how it is laid out" {
+    let cases = [
+        ("test/a_test.rb", "class ATest\n  def test_a\n    b(c)\n  rescue D\n    assert e\n  ensure\n    f\n  end\nend\n", 1u64)
+        ("spec/a_spec.rb", "it('a') { expect(b).to be }\nit 'c' do\n  expect(d).to be\nend\n", 2)
+        ("test/a_test.exs", "test \"a\" do\n  assert ~S|test \"b\" do| == c\nrescue\n  _ -> flunk()\nend\n", 1)
+        ("tests/test_a.py", "class ATests(\n    B,\n):\n    def test_a(self):\n        c = \"\"\"\n    \"\"\" % d\n        assert c\n\n    def test_b(self):\n        assert d\n", 2)
+        ("tests/test_a.py", "class ATestsMixin:\n    async def test_a(self):\n        assert b\n\n    @c\n    async def test_d(self):\n        assert e\n", 2)
+        ("src/test/ATest.java", "class ATest {\n  void b() {}\n  @ParameterizedTest\n  @ValueSource(ints = { 1, 2 })\n  void a(int c) { assertEquals(c, b()); }\n}\n", 1)
+        ("test/ATest.php", "<?php\nclass ATest {\n  function testA() { $$this->assertSame('(\n', b()); }\n  function testB() { $$this->assertTrue(c()); }\n}\n", 2)
+    ]
+    for each in cases {
+        let (path, text, count) = each
+        let survey = survey_one(path, text)
+        assert "$path ${survey.tests} ${survey.useless.len()}" == "$path $count 0"
+    }
+}
+
+test "code that only looks like a test is not one" {
+    assert survey_one("lib/info.rb", "property \"Ruby version\" do\n  A\nend\n\ndef test_connection\n  1\nend\n").tests == 0
+    assert survey_one("test/a_test.rb", "def test_a\n  assert b(<<~RUBY)\n    def test_c\n    end\n  RUBY\nend\n").tests == 1
+}
+
+test "a skip that depends on something is not a skip" {
+    assert reasons("Tests/ATests.swift", "@Test(.disabled(if: a)) func b() { #expect(c) }\n") == []
+    assert reasons("Tests/ATests.swift", "@Test(.disabled(\"later\")) func b() { #expect(c) }\n") == [.NeverRuns]
+    assert reasons("A.Tests/ATests.cs", "[Fact(Skip = \"a\", SkipUnless = nameof(B))]\npublic void C() { Assert.True(D()); }\n") == []
+}
+
+test "tests that differ only inside a text block are not copies" {
+    let one = "def test_a\n  b <<~C\n    d\n  C\n  assert_equal 1, e(f, g), h\nend\n"
+    assert reasons("test/a_test.rb", "$one${one.replace("test_a", "test_i").replace("    d", "    j")}") == []
+    assert reasons("test/a_test.rb", "$one${one.replace("test_a", "test_i")}") == [.CopyOf(1)]
+}

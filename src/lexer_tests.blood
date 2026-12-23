@@ -49,7 +49,7 @@ test "each language's own comment forms are comments" {
     assert count_lines("a.pl", "=head1 NAME\n\nDon't\n\n=cut\nmy $$a = 1;\n") == (1, 3, 2)
     assert count_lines("a.raku", "=begin pod\na\n=end pod\nsay 1;\n") == (1, 3, 0)
     assert count_lines("a.bat", "@rem a\nREM\trem b\nrem\nremove x\n:: c\n") == (1, 4, 0)
-    assert count_lines("a.php", "#[Route('/x')]\n# note\n// note\n") == (1, 2, 0)
+    assert count_lines("a.php", "<?php\n#[Route('/x')]\n# note\n// note\n") == (2, 2, 0)
     assert count_lines("build.gradle.kts", "// a\n/* b */\nplugins {}\n") == (1, 2, 0)
 }
 
@@ -69,4 +69,23 @@ test "a here-document is code up to its last line" {
     assert count_lines("a.sh", "cat <<EOF\nDon't\n# no\nEOF\n# yes\n") == (4, 1, 0)
     assert count_lines("a.sh", "cat <<-'EOF' | b\n\ta\n\tEOF\n# yes\n") == (3, 1, 0)
     assert count_lines("a.sh", "echo $$((1 << b))\n# yes\n") == (1, 1, 0)
+}
+
+test "Ruby literals keep what they hold" {
+    for line in ["a = %q{# foo}", "a = %w[\n b # c\n]", "m(/#{b}'/, c)", "m /it's/", "a = \"#{b[\"#\"]}\"", "a = ?#", "a = %r{'}x", "puts %(')"] {
+        let lines = 1 + line.split("\n").len()
+        assert "$line ${count_lines("a.rb", "$line\nb\n# yes\n")}" == "$line ${(lines, 1u64, 0u64)}"
+    }
+    assert count_lines("a.rb", "a = b / c # yes / no\nd = e % (f) # yes\n# yes\n") == (2, 1, 0)
+    assert count_lines("a.rb", "m(<<~A, <<~B)\n  don't # no\n  A\n  # no\n  B\n# yes\n") == (5, 1, 0)
+}
+
+test "PHP strings and text blocks span lines" {
+    assert count_lines("a.php", "<?php\n$$a = '<b>\n# no\n</b>';\n# yes\n") == (4, 1, 0)
+    assert count_lines("a.php", "<?php\nf(<<<'EOT'\n  don't # no\n  EOT, 1);\n# yes\n") == (4, 1, 0)
+    assert count_lines("a.php", "<p>Don't</p>\n\n<?php // yes\n$$a = 1; ?>\n<p>it's</p>\n<?php\n// yes\n") == (5, 1, 1)
+}
+
+test "Elixir sigils keep what they hold" {
+    assert count_lines("a.ex", "a = ~S|don't # no|\nb = ~r/\"/\nc = ~s(# no)\n# yes\n") == (3, 1, 0)
 }

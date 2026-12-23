@@ -10,11 +10,14 @@ pub fn literal_end(text: [u8], at: u64, strings: Strings) -> Option<u64> {
         }
         .Templated => {
             if text[at] != '"' || matches_at(text, at, b"\"\"\"") { return literal_end(text, at, .Triple) }
-            .Some(holed_end(text, at + 1, b"${", '}', .Templated))
+            .Some(holed_end(text, at + 1, '"', b"${", '}', .Templated))
         }
+        .Elixir => elixir(text, at)
         .Go => if text[at] == '`' { .Some(until(text, at + 1, b"`")) } else { quoted(text, at) }
         .Zig => if matches_at(text, at, b"\\\\") { .Some(line_end(text, at)) } else { quoted(text, at) }
+        .Php => if text[at] == '"' || text[at] == '\'' { .Some(escaped_end(text, at + 1, text[at], .Continues)) } else { .None }
         .Python => python(text, at)
+        .Ruby => ruby(text, at)
         .Rust => rust(text, at)
         .Blood => blood(text, at)
         .Script => if text[at] == '`' { .Some(template_end(text, at + 1)) } else { quoted_on_one_line(text, at) }
@@ -61,7 +64,7 @@ priv fn quoted_on_one_line(text: [u8], at: u64) -> Option<u64> {
     if end > at + 1 && text[end - 1] == text[at] { .Some(end) } else { .None }
 }
 
-priv fn holed_end(text: [u8], from: u64, open: [u8], close: u8, strings: Strings) -> u64 {
+priv fn holed_end(text: [u8], from: u64, quote: u8, open: [u8], close: u8, strings: Strings) -> u64 {
     let stop = line_end(text, from)
     let i = from
     while i < stop {
@@ -72,7 +75,7 @@ priv fn holed_end(text: [u8], from: u64, open: [u8], close: u8, strings: Strings
                 continue
             }
         }
-        if text[i] == '"' { return i + 1 }
+        if text[i] == quote { return i + 1 }
         i += if text[i] == '\\' { 2 } else { 1 }
     }
     stop
@@ -161,7 +164,7 @@ priv fn csharp(text: [u8], at: u64) -> Option<u64> {
     if i == text.len() || (i > at && text[i] != '"') { return .None }
     if !is_one_of('@', text[at..i]) {
         if triple(text, i) is .Some(end) { return .Some(end) }
-        return if i > at { .Some(holed_end(text, i + 1, b"{", '}', .CSharp)) } else { quoted(text, i) }
+        return if i > at { .Some(holed_end(text, i + 1, '"', b"{", '}', .CSharp)) } else { quoted(text, i) }
     }
     let has_holes = is_one_of('$', text[at..i])
     let end = i + 1
@@ -182,32 +185,102 @@ priv fn csharp(text: [u8], at: u64) -> Option<u64> {
 priv fn swift(text: [u8], at: u64) -> Option<u64> {
     if triple(text, at) is .Some(end) { return .Some(end) }
     if text[at] == '#' { return raw_hashes(text, at) }
-    if text[at] == '"' { .Some(holed_end(text, at + 1, b"\\(", ')', .Swift)) } else { .None }
+    if text[at] == '"' { .Some(holed_end(text, at + 1, '"', b"\\(", ')', .Swift)) } else { .None }
 }
 
-priv fn here_document(text: [u8], at: u64) -> Option<u64> {
-    if !matches_at(text, at, b"<<") || matches_at(text, at, b"<<<") { return .None }
-    let is_indented = matches_at(text, at + 2, b"-")
-    let i = if is_indented { at + 3 } else { at + 2 }
-    while i < text.len() && text[i] == ' ' { i += 1 }
-    if i < text.len() && is_one_of(text[i], b"'\"\\") { i += 1 }
+@derive(Copy)
+pub struct HereDocument {
+    pub opener_end: u64
+    pub body_end: u64
+}
+
+pub fn here_document(text: [u8], at: u64, body: u64, strings: Strings) -> Option<HereDocument> {
+    let is_php = strings is .Php
+    if !matches_at(text, at, b"<<") || matches_at(text, at, b"<<<") != is_php { return .None }
+    let may_indent = is_php || (at + 2 < text.len() && is_one_of(text[at + 2], b"-~"))
+    let i = if may_indent { at + 3 } else { at + 2 }
+    while strings is .Shell | .Php && i < text.len() && text[i] == ' ' { i += 1 }
+    let is_quoted = i < text.len() && is_one_of(text[i], b"'\"`\\")
+    if is_quoted { i += 1 }
     let end = i
     while end < text.len() && is_word(text[end]) { end += 1 }
     if end == i || std.text.is_ascii_digit(text[i]) { return .None }
-    let line = line_end(text, end) + 1
+    let line = body
     while line < text.len() {
-        let from = line
-        while is_indented && from < text.len() && text[from] == '\t' { from += 1 }
         let to = line_end(text, line)
-        if std.bytes.eq(text[std.num.min(from, to)..to], text[i..end]) { return .Some(to) }
+        let from = if may_indent { std.num.min(skip_space(text, line), to) } else { line }
+        let closing = from + end - i
+        let is_last = closing <= to && std.bytes.eq(text[from..closing], text[i..end])
+        if is_last && (closing == to || (is_php && !is_word(text[closing]))) {
+            let closes = is_quoted && end < text.len() && is_one_of(text[end], b"'\"`")
+            return .Some(HereDocument { opener_end: if closes { end + 1 } else { end }, body_end: closing })
+        }
         line = to + 1
     }
     .None
 }
 
+priv fn elixir(text: [u8], at: u64) -> Option<u64> {
+    let c = text[at]
+    if triple(text, at) is .Some(end) { return .Some(end) }
+    if c == '"' { return .Some(holed_end(text, at + 1, c, b"#{", '}', .Elixir)) }
+    if c == '\'' { return quoted(text, at) }
+    if c == '?' && at + 1 < text.len() && is_one_of(text[at + 1], b"'\"#") { return .Some(at + 2) }
+    if c != '~' { return .None }
+    let i = at + 1
+    while i < text.len() && std.text.is_ascii_alpha(text[i]) { i += 1 }
+    if i == at + 1 || i >= text.len() || !is_one_of(text[i], b"/|\"'([{<") { return .None }
+    if triple(text, i) is .Some(end) { return .Some(end) }
+    delimited_end(text, i)
+}
+
+priv fn delimited_end(text: [u8], at: u64) -> Option<u64> {
+    let open = text[at]
+    let close: u8 = if open == '(' { ')' } else if open == '[' { ']' } else if open == '{' { '}' } else if open == '<' { '>' } else { open }
+    let depth: u64 = 1
+    let i = at + 1
+    while i < text.len() {
+        if text[i] == close { depth -= 1 } else if text[i] == open { depth += 1 }
+        if depth == 0 { return .Some(i + 1) }
+        i += if text[i] == '\\' { 2 } else { 1 }
+    }
+    .None
+}
+
+priv fn starts_value(text: [u8], at: u64) -> bool {
+    let i = at
+    while i > 0 && (text[i - 1] == ' ' || text[i - 1] == '\t') { i -= 1 }
+    if i == 0 || is_one_of(text[i - 1], b"\n(,=:[!&|?{;+-*%<>~^") { return true }
+    if !is_word(text[i - 1]) { return false }
+    let from = i
+    while from > 0 && is_word(text[from - 1]) { from -= 1 }
+    if has_word("if unless when and or not while until return in then elsif", text[from..i]) { return true }
+    i < at && at + 1 < text.len() && !is_one_of(text[at + 1], b" =\n")
+}
+
+priv fn ruby(text: [u8], at: u64) -> Option<u64> {
+    let c = text[at]
+    if c == '\'' { return quoted(text, at) }
+    if c == '"' || c == '`' { return .Some(holed_end(text, at + 1, c, b"#{", '}', .Ruby)) }
+    if c == '%' { return percent_end(text, at) }
+    if c == '/' && starts_value(text, at) {
+        let end = holed_end(text, at + 1, '/', b"#{", '}', .Ruby)
+        return if end > at + 1 && text[end - 1] == '/' { .Some(end) } else { .None }
+    }
+    let is_character = c == '?' && at + 2 < text.len() && is_one_of(text[at + 1], b"'\"#/`") && !is_word(text[at + 2]) && starts_value(text, at)
+    if is_character { .Some(at + 2) } else { .None }
+}
+
+priv fn percent_end(text: [u8], at: u64) -> Option<u64> {
+    let has_letter = at + 1 < text.len() && is_one_of(text[at + 1], b"qQwWiIrxs")
+    let i = if has_letter { at + 2 } else { at + 1 }
+    let delimiters: str = if has_letter { "([{<|!/^" } else { "([{<|" }
+    if i >= text.len() || !is_one_of(text[i], delimiters) || !starts_value(text, at) { return .None }
+    delimited_end(text, i)
+}
+
 priv fn shell(text: [u8], at: u64) -> Option<u64> {
     let c = text[at]
-    if here_document(text, at) is .Some(end) { return .Some(end) }
     if c == '\\' { return .Some(std.num.min(at + 2, text.len())) }
     if c == '\'' { return .Some(until(text, at + 1, b"'")) }
     if c == '"' { return .Some(escaped_end(text, at + 1, '"', .Continues)) }

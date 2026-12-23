@@ -4,7 +4,7 @@ namespace ghf
 pub enum LineKind { Blank, Comment, Code }
 
 @derive(Copy, Eq, Show)
-pub enum TokenKind { Word, Text, Mark }
+pub enum TokenKind { Word, Text, Mark, Body }
 
 @derive(Copy)
 pub struct Token {
@@ -31,21 +31,34 @@ pub fn lex(text: [u8], language: LanguageId) -> Source {
     let strings = language.strings()
     let source = Source { tokens: [], lines: [.Blank] }
     let cursor = Cursor {}
+    let body_end: u64 = 0
     if matches_at(text, 0, b"#!") && !matches_at(text, 2, b"[") { source.cover(text, mut cursor, line_end(text, 0), .Comment) }
     while cursor.at < text.len() {
         let c = text[cursor.at]
         if c == '\n' {
             source.lines.push(.Blank)
             cursor = Cursor { at: cursor.at + 1, line_start: cursor.at + 1 }
+            if body_end > cursor.at { source.take(text, mut cursor, body_end, .Body, .Code) }
             continue
         }
         if is_space(c) {
             cursor.at += 1
             continue
         }
+        if strings is .Php && (matches_at(text, cursor.at, b"?>") || (source.tokens.is_empty() && !matches_at(text, cursor.at, b"<?"))) {
+            source.cover_page(text, mut cursor)
+            continue
+        }
         if comment_end(text, cursor, rule, strings) is .Some(end) {
             source.cover(text, mut cursor, end, .Comment)
             continue
+        }
+        if c == '<' && strings is .Shell | .Ruby | .Php {
+            if here_document(text, cursor.at, std.num.max(body_end, line_end(text, cursor.at) + 1), strings) is .Some(found) {
+                source.take(text, mut cursor, found.opener_end, .Text, .Code)
+                body_end = found.body_end
+                continue
+            }
         }
         let after_word = cursor.at > 0 && is_word(text[cursor.at - 1])
         if !after_word || !is_word(c) {
@@ -98,6 +111,22 @@ pub fn Source.cover(mut s: Source, text: [u8], mut cursor: Cursor, end: u64, kin
         s.lines.push(.Blank)
         cursor = Cursor { at: newline + 1, line_start: newline + 1 }
         if cursor.at == stop && kind is .Code { return }
+    }
+}
+
+priv fn Source.cover_page(mut s: Source, text: [u8], mut cursor: Cursor) {
+    let end = match find(text, cursor.at + 1, b"<?") {
+        .Some(at) => at
+        .None => text.len()
+    }
+    while cursor.at < end {
+        let stop = std.num.min(line_end(text, cursor.at), end)
+        if skip_space(text, cursor.at) < stop { s.take(text, mut cursor, stop, .Text, .Code) }
+        cursor.at = stop
+        if stop < end {
+            s.lines.push(.Blank)
+            cursor = Cursor { at: stop + 1, line_start: stop + 1 }
+        }
     }
 }
 
@@ -168,7 +197,7 @@ priv fn expects_value(text: [u8], tokens: [Token]) -> bool {
     if tokens.is_empty() { return true }
     let last = tokens[tokens.len() - 1]
     match last.kind {
-        .Text => false
+        .Text | .Body => false
         .Mark => !is_one_of(text[last.at.to_u64()], b")]}")
         .Word => {
             let word = text[last.at.to_u64()..last.end.to_u64()]

@@ -61,7 +61,7 @@ pub const COMMENT_RULES: [CommentRule; 34] = [
 
 @derive(Copy, Eq, Show)
 pub enum Strings {
-    None, Blood, CSharp, Cpp, Doubled, Go, Lisp, Lua, Markup, Nix, Python, Quoted, Rust, Script, Shell, Swift, Templated, Triple, Zig,
+    None, Blood, CSharp, Cpp, Doubled, Elixir, Go, Lisp, Lua, Markup, Nix, Php, Python, Quoted, Ruby, Rust, Script, Shell, Swift, Templated, Triple, Zig,
 }
 
 @derive(Copy, Eq, Show)
