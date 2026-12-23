@@ -43,6 +43,9 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
 
+      - name: Fetch packages
+        run: blood pkg fetch
+
       - name: Check
         run: |
           blood check
