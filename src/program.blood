@@ -33,11 +33,11 @@ priv fn close_watcher(move watcher: std.sys.SignalWatcher) needs { std.sys.Signa
 priv fn read_some(mut child: std.sys.IoChild, mut into: std.bytes.Bytes) -> u64 needs { Stop } fails { Error } {
     loop {
         let got = try child.read_stdout_within(mut into, STOP_CHECK_NS)
+        if Stop.asked() is .Some(signal) { fail Error { message: "stopped", signal: .Some(signal) } }
         match got {
             .Ok(count) => return count
             .Err(e) => if !(e.kind is .TimedOut) { return 0 }
         }
-        if Stop.asked() is .Some(signal) { fail Error { message: "stopped", signal: .Some(signal) } }
     }
 }
 
@@ -94,7 +94,9 @@ priv layer Stop.AtOnce: Stop { fn asked() -> Option<std.sys.Signal> { .Some(.Int
 
 test "a program stops when ghf is told to" {
     provide { std.sys.SystemProcess, Stop.AtOnce } {
-        let got = try run_program(Program { name: "sleep", args: ["30"] })
-        assert got is .Err(e) && e.signal is .Some(.Int)
+        for script in ["exec sleep 30", "exec head -c 9000000 /dev/zero"] {
+            let got = try run_program(Program { name: "sh", args: ["-c", script.clone()] })
+            assert got is .Err(e) && e.signal is .Some(.Int)
+        }
     }
 }

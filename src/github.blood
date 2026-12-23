@@ -9,14 +9,17 @@ pub fn Repo.full_name(r: Repo) -> str { "${r.owner}/${r.name}" }
 
 pub struct Credential { priv secret: str }
 
-pub fn Credential.find() -> Option<Credential> needs { std.sys.Env, std.sys.Process, Stop } {
+pub fn Credential.find() -> Option<Credential> needs { std.sys.Env, std.sys.Process, Stop } fails { Error } {
     for name in ["GH_TOKEN", "GITHUB_TOKEN"] {
         if std.sys.Env.var(name) is .Some(value) {
             if Credential.parse(value) is .Some(token) { return .Some(token) }
         }
     }
-    let finished = run_program(Program { name: "gh", args: ["auth", "token", "--hostname", "github.com"] }) ?? return .None
-    if finished.is_ok { Credential.parse(std.text.from_utf8_lossy(finished.output)) } else { .None }
+    let asked = try run_program(Program { name: "gh", args: ["auth", "token", "--hostname", "github.com"] })
+    match asked {
+        .Ok(finished) => if finished.is_ok { Credential.parse(std.text.from_utf8_lossy(finished.output)) } else { .None }
+        .Err(e) => if e.signal is .Some(_) { fail e.clone() } else { .None }
+    }
 }
 
 priv fn Credential.parse(text: str) -> Option<Credential> {

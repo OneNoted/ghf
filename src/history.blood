@@ -120,7 +120,7 @@ priv fn History.read_each(h: History, languages: Languages, ids: Vec<Option<str>
 }
 
 pub fn read_github(languages: Languages, repo: Repo, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, Stop, std.os.Libc } fails { Error } {
-    let credential = Credential.find()
+    let credential = Credential.find()?
     let ids: Vec<Option<str>> = match view {
         .Now => [.Some(resolve_commit(repo, "HEAD", credential)?)]
         .At { name } => [.Some(resolve_commit(repo, name, credential)?)]

@@ -3,6 +3,8 @@ namespace ghf
 test "one skipped row does not skip the whole test" {
     assert reasons("tests/test_a.py", "@pytest.mark.parametrize(\"a\", [1, pytest.param(2, marks=pytest.mark.skip)])\ndef test_a(a):\n    assert b(a)\n") == []
     assert reasons("A.Tests/ATests.cs", "[Theory]\n[InlineData(1)]\n[InlineData(2, Skip = \"b\")]\npublic void A(int c) { Assert.Equal(c, D(c)); }\n") == []
+    assert reasons("A.Tests/ATests.cs", "[Theory]\n[InlineData(1, Skip = \"b\")]\n[InlineData(2, Skip = \"b\")]\npublic void A(int c) { Assert.Equal(c, D(c)); }\n") == [.NeverRuns]
+    assert reasons("A.Tests/ATests.cs", "[Theory]\n[InlineData(1, Skip = \"b\")]\n[OwnData]\npublic void A(int c) { Assert.Equal(c, D(c)); }\n") == []
     assert reasons("tests/test_a.py", "@pytest.mark.skip(\n    reason=\"b\",\n)\ndef test_a():\n    assert b()\n") == [.NeverRuns]
 }
 
