@@ -1,0 +1,117 @@
+namespace ghf
+
+pub struct FileReport {
+    pub path: str
+    pub language: LanguageId
+    pub place: Place
+    pub lines: u64
+    pub counts: Counts
+    pub marks: Vec<Option<Part>>
+    pub routines: Vec<Routine>
+}
+
+@derive(Copy, Eq, Ord, Show)
+pub enum Reason {
+    NeverRuns
+    Empty
+    AlwaysPasses
+    AssertsNothing
+    CopyOf { line: u64 }
+}
+
+pub struct UselessTest {
+    pub path: str
+    pub line: u64
+    pub name: str
+    pub reason: Reason
+}
+
+pub struct Survey {
+    pub tests: u64
+    pub useless: Vec<UselessTest>
+}
+
+pub fn FileReport.read(languages: Languages, path: str, bytes: [u8]) -> Option<FileReport> {
+    let language = languages.detect(path, bytes)?
+    if has_bom(bytes) { return .Some(report_on(path, language, without_bom(bytes))) }
+    .Some(report_on(path, language, bytes))
+}
+
+priv fn report_on(path: str, language: LanguageId, text: [u8]) -> FileReport {
+    let place = Place.of_path(path, language.kind())
+    if !(place is .Docs | .Data) && is_generated(text) { place = .Vendored }
+    let source = lex(text, language)
+    let lines = source.lines.count { line => !(line is .Blank) }
+    let report = FileReport { path: path.clone(), language, place, lines, counts: Counts {}, marks: [], routines: [] }
+    let part = place.part() ?? return report
+    let comments: Part = if language.kind() is .Prose | .Text { .Docs } else { .Comments }
+    report.marks = [if line is .Code { .Some(part) } else if line is .Comment { .Some(comments) } else { .None } for line in source.lines]
+    if place is .Code | .Tests { report.routines = outline(text, move source, language.tests(), path) }
+    for routine in report.routines {
+        if routine.role is .Helper { continue }
+        for line in routine.first_line..=std.num.min(routine.last_line, report.marks.len() - 1) {
+            if report.marks[line] is .Some(.Code) { report.marks[line] = .Some(.Tests) }
+        }
+    }
+    for mark in report.marks {
+        if mark is .Some(found) { report.counts.count(found) }
+    }
+    report
+}
+
+pub fn Survey.of(files: Vec<FileReport>) -> Survey {
+    let checking = checking_helpers(files)
+    let survey = Survey { tests: 0, useless: [] }
+    for file in files {
+        let seen: Map<(u64, u64), u64> = Map.new()
+        for routine in file.routines {
+            if !(routine.role is .Test | .Skipped) { continue }
+            survey.tests += 1
+            let reason = judge(routine, checking, mut seen) ?? continue
+            survey.useless.push(UselessTest {
+                path: file.path.clone(),
+                line: routine.first_line + 1,
+                name: routine.name.clone(),
+                reason,
+            })
+        }
+    }
+    survey
+}
+
+priv fn judge(routine: Routine, checking: Set<str>, mut seen: Map<(u64, u64), u64>) -> Option<Reason> {
+    if routine.role is .Skipped { return .Some(.NeverRuns) }
+    match routine.body {
+        .Empty => return .Some(.Empty)
+        .AlwaysPasses => return .Some(.AlwaysPasses)
+        .Unchecked { calls } => if !calls.any({ name => checking.contains_str(name) }) { return .Some(.AssertsNothing) }
+        .Checks => {}
+    }
+    let print = routine.fingerprint?
+    let key = (routine.scope, print)
+    if seen.lookup(key) is .Some(line) { return .Some(.CopyOf(line)) }
+    seen.insert(key, routine.first_line + 1)
+    .None
+}
+
+priv fn checking_helpers(files: Vec<FileReport>) -> Set<str> {
+    let checking: Set<str> = Set.new()
+    for file in files {
+        for routine in file.routines {
+            if routine.role is .Helper && routine.body is .Checks { let _ = checking.insert(routine.name.clone()) }
+        }
+    }
+    let known: u64 = 0
+    while known < checking.len() {
+        known = checking.len()
+        for file in files {
+            for routine in file.routines {
+                if !(routine.role is .Helper) || checking.contains_str(routine.name) { continue }
+                if routine.body is .Unchecked(calls) && calls.any({ name => checking.contains_str(name) }) {
+                    let _ = checking.insert(routine.name.clone())
+                }
+            }
+        }
+    }
+    checking
+}

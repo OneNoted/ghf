@@ -1,0 +1,123 @@
+namespace ghf
+
+pub struct Reading {
+    pub snapshot: Snapshot
+    pub reports: Vec<FileReport>
+}
+
+@derive(Copy, Eq, Show)
+pub struct Delta {
+    pub added: u64 = 0
+    pub removed: u64 = 0
+}
+
+@derive(Eq, Show)
+pub struct LineDelta {
+    pub added: Counts = Counts {}
+    pub removed: Counts = Counts {}
+}
+
+pub fn LineDelta.of(d: LineDelta, part: Part) -> Delta { Delta { added: d.added.of(part), removed: d.removed.of(part) } }
+
+pub fn LineDelta.total(d: LineDelta) -> Delta { Delta { added: d.added.total(), removed: d.removed.total() } }
+
+pub fn LineDelta.size(d: LineDelta) -> u64 { d.added.total() + d.removed.total() }
+
+pub struct FileChange {
+    pub path: str
+    pub lines: LineDelta
+}
+
+pub struct Change {
+    pub lines: LineDelta
+    pub cases: Delta
+    pub files: Vec<FileChange>
+    pub useless: Vec<UselessTest>
+}
+
+priv fn by_path(reading: Reading) -> Map<str, u64> {
+    let index: Map<str, u64> = Map.new()
+    for i in 0..reading.snapshot.files.len() { index.insert(reading.snapshot.files[i].path.clone(), i) }
+    index
+}
+
+priv fn content_hash(bytes: [u8]) -> u64 {
+    let hash = std.hash.Xxh64.new(0)
+    hash.update(bytes)
+    hash.finish()
+}
+
+pub fn Change.between(old: Reading, new: Reading) -> Change {
+    let old_files = by_path(old)
+    let new_files = by_path(new)
+    let moved_from: Set<u64> = Set.new()
+    for file in old.snapshot.files {
+        if !new_files.contains_str(file.path) { let _ = moved_from.insert(content_hash(file.bytes)) }
+    }
+    let moved_to: Set<u64> = Set.new()
+    let old_reports: Map<str, u64> = Map.new()
+    for i in 0..old.reports.len() { old_reports.insert(old.reports[i].path.clone(), i) }
+    let nothing = std.bytes.Bytes.new()
+    let change = Change { lines: LineDelta {}, cases: case_delta(old.reports, new.reports), files: [], useless: [] }
+    for report in new.reports {
+        let after: [u8] = new.snapshot.files[new_files.get_str(report.path) ?? continue].bytes.view_of()
+        if old_reports.lookup_str(report.path) is .Some(i) {
+            let before: [u8] = old.snapshot.files[old_files.get_str(report.path) ?? continue].bytes.view_of()
+            if std.bytes.eq(before, after) { continue }
+            change.record(report.path, old.reports[i].marks, before, report.marks, after)
+        } else if moved_from.contains(content_hash(after)) {
+            let _ = moved_to.insert(content_hash(after))
+        } else {
+            change.record(report.path, [], nothing, report.marks, after)
+        }
+    }
+    for report in old.reports {
+        if new_files.contains_str(report.path) { continue }
+        let before: [u8] = old.snapshot.files[old_files.get_str(report.path) ?? continue].bytes.view_of()
+        if !moved_to.contains(content_hash(before)) { change.record(report.path, report.marks, before, [], nothing) }
+    }
+    change.files.sort_by { a, b => b.lines.size().cmp(a.lines.size()) }
+    let known: Set<str> = Set.new()
+    for each in Survey.of(old.reports).useless { let _ = known.insert("${each.path}\n${each.name}") }
+    for each in Survey.of(new.reports).useless {
+        if !known.contains_str("${each.path}\n${each.name}") { change.useless.push(each.clone()) }
+    }
+    change
+}
+
+priv fn Change.record(mut c: Change, path: str, old_marks: [Option<Part>], before: [u8], new_marks: [Option<Part>], after: [u8]) {
+    let lines = LineDelta {}
+    for edit in diff.diff_lines(before, after) {
+        if edit.op is .Equal { continue }
+        for line in edit.a_start..std.num.min(edit.a_start + edit.a_len, old_marks.len()) {
+            if old_marks[line] is .Some(part) { lines.removed.count(part) }
+        }
+        for line in edit.b_start..std.num.min(edit.b_start + edit.b_len, new_marks.len()) {
+            if new_marks[line] is .Some(part) { lines.added.count(part) }
+        }
+    }
+    if lines.size() == 0 { return }
+    c.lines.added.add(lines.added)
+    c.lines.removed.add(lines.removed)
+    c.files.push(FileChange { path: path.clone(), lines })
+}
+
+priv fn case_delta(old: Vec<FileReport>, new: Vec<FileReport>) -> Delta {
+    let names: Map<str, i64> = Map.new()
+    for file in old {
+        for routine in file.routines {
+            if routine.role is .Test | .Skipped { names.insert(routine.name.clone(), (names.lookup_str(routine.name) ?? 0) - 1) }
+        }
+    }
+    for file in new {
+        for routine in file.routines {
+            if routine.role is .Test | .Skipped { names.insert(routine.name.clone(), (names.lookup_str(routine.name) ?? 0) + 1) }
+        }
+    }
+    let delta = Delta {}
+    for balance in names.values_view() {
+        if balance > 0 { delta.added += balance.to_u64() }
+        if balance < 0 { delta.removed += (0 - balance).to_u64() }
+    }
+    delta
+}

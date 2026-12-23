@@ -1,0 +1,110 @@
+namespace ghf
+
+pub struct Commit {
+    pub id: str
+    pub snapshot: Snapshot
+}
+
+priv struct History {
+    folder: str
+    env: Vec<str>
+}
+
+priv fn git_env(credential: Option<Credential>) -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = ["GIT_TERMINAL_PROMPT=0"]
+    for entry in std.sys.Env.vars_bytes() {
+        let key = entry.key.to_str() ?? continue
+        let value = entry.value.to_str() ?? continue
+        if !key.starts_with("GIT_") { env.push("$key=$value") }
+    }
+    // Settings passed this way stay out of the process list: https://git-scm.com/docs/git-config#Documentation/git-config.txt-GITCONFIGCOUNT
+    if credential is .Some(found) {
+        env.append_cloned(["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.https://github.com/.extraHeader", "GIT_CONFIG_VALUE_0=${found.git_header()}"])
+    }
+    env
+}
+
+priv fn run_git(env: Vec<str>, args: Vec<str>) -> Finished needs { std.sys.Process } fails { Error } {
+    run_program(Program { name: "git", args: args.clone(), env: .Some(env.clone()) })?
+}
+
+priv fn History.open(env: Vec<str>) -> History needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Error } {
+    let folder = std.os.temp_dir(std.sys.temp_dir(), "ghf") catch { _ => fail Error { message: "could not make a temporary folder" } }
+    let history = History { folder, env: env.clone() }
+    errdefer history.remove()
+    let made = run_git(env, ["init", "--quiet", "--bare", history.folder.clone()])?
+    if !made.is_ok { fail Error { message: made.complaint.clone() } }
+    // Repositories can hide folders from archives, often their tests: https://git-scm.com/docs/gitattributes#_export_ignore
+    history.write("info", "attributes", "* -export-ignore -export-subst\n")?
+    history
+}
+
+priv fn History.write(h: History, folder: str, file: str, text: str) needs { std.sys.Fs } fails { Error } {
+    let parent = std.path.join(h.folder, folder)
+    let is_written = try {
+        std.sys.Fs.make_dir_all(parent)?
+        std.sys.write_text(std.path.join(parent, file), text)?
+    }
+    if is_written is .Err(_) { fail Error { message: "could not write to ${h.folder}" } }
+}
+
+priv fn History.remove(h: History) needs { std.os.Libc } { std.os.remove_all(h.folder) ?? () }
+
+priv fn History.fetch(h: History, repo: Repo, commits: Vec<str>, credential: Option<Credential>) needs { std.sys.Env, std.sys.Process } fails { Error } {
+    let args: Vec<str> = ["-C", h.folder.clone(), "-c", "credential.helper=", "fetch", "--quiet", "--depth=1", "--no-tags", "https://github.com/${repo.full_name()}"]
+    args.append_cloned(commits)
+    if run_git(h.env, args)?.is_ok { return }
+    let finished = run_git(git_env(credential), args)?
+    if !finished.is_ok { fail Error { message: "could not download ${repo.full_name()}: ${finished.complaint}" } }
+}
+
+priv fn History.borrow(h: History, folder: str) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let objects = local_git(h.env, folder, ["rev-parse", "--path-format=absolute", "--git-path", "objects"])?
+    h.write("objects/info", "alternates", "$objects\n")?
+}
+
+priv fn History.read(h: History, languages: Languages, commit: str, subfolder: str) -> Snapshot needs { std.sys.Process } fails { Error } {
+    let tree = if subfolder.is_empty() { commit.clone() } else { "$commit:$subfolder" }
+    let args: Vec<str> = ["-C", h.folder.clone(), "archive", "--format=tar", "--prefix=ghf/", tree]
+    unpack_program(languages, Program { name: "git", args, env: .Some(h.env.clone()) })?
+}
+
+priv fn local_git(env: Vec<str>, folder: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Error } {
+    let all: Vec<str> = ["-C", folder.clone()]
+    all.append_cloned(args)
+    let finished = run_git(env, all)?
+    if !finished.is_ok { fail Error { message: "$folder is not in a git repository, so it has no history" } }
+    std.text.from_utf8_lossy(finished.output).trim()
+}
+
+priv fn resolve_local(env: Vec<str>, folder: str, name: str) -> str needs { std.sys.Process } fails { Error } {
+    let _ = local_git(env, folder, ["rev-parse", "--git-dir"])?
+    let finished = run_git(env, ["-C", folder.clone(), "rev-parse", "--verify", "--quiet", "--end-of-options", "$name^{commit}"])?
+    if !finished.is_ok { fail Error { message: "$folder has no commit, branch or tag called '${clean(name)}'" } }
+    std.text.from_utf8_lossy(finished.output).trim()
+}
+
+pub fn read_github(languages: Languages, repo: Repo, names: Vec<str>) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Error } {
+    let credential = Credential.find()
+    let ids: Vec<str> = []
+    for name in names { ids.push(if is_commit(name) { name.clone() } else { resolve_commit(repo, name, credential)? }) }
+    let history = History.open(git_env(.None))?
+    defer history.remove()
+    history.fetch(repo, ids, credential)?
+    let commits: Vec<Commit> = []
+    for id in ids { commits.push(Commit { id: id.clone(), snapshot: history.read(languages, id, "")? }) }
+    commits
+}
+
+pub fn read_local(languages: Languages, folder: str, names: Vec<str>) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Error } {
+    let env = git_env(.None)
+    let ids: Vec<str> = []
+    for name in names { ids.push(resolve_local(env, folder, name)?) }
+    let subfolder = local_git(env, folder, ["rev-parse", "--show-prefix"])?
+    let history = History.open(env)?
+    defer history.remove()
+    history.borrow(folder)?
+    let commits: Vec<Commit> = []
+    for id in ids { commits.push(Commit { id: id.clone(), snapshot: history.read(languages, id, subfolder)? }) }
+    commits
+}

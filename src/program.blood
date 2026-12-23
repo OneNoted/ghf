@@ -1,0 +1,68 @@
+namespace ghf
+
+pub struct Program {
+    pub name: str
+    pub args: Vec<str>
+    pub input: str = ""
+    pub env: Option<Vec<str>> = .None
+}
+
+pub struct Finished {
+    pub is_ok: bool
+    pub output: std.bytes.Bytes
+    pub complaint: str
+}
+
+priv const READ_BYTES: u64 = 1_048_576
+
+priv fn launch(p: Program) -> std.sys.IoChild needs { std.sys.Process } fails { Error } {
+    let command = std.sys.command(p.name)
+    command.args = p.args.clone()
+    command.env = p.env.clone()
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped()) catch {
+        e => fail Error { message: "could not start ${p.name}: ${e.kind.message()}" }
+    }
+    let sent = try child.write_all(p.input)
+    child.close_stdin()
+    if sent is .Err(_) {
+        std.sys.IoChild.abort(move child)
+        fail Error { message: "${p.name} stopped early" }
+    }
+    child
+}
+
+priv fn finish(move child: std.sys.IoChild, move output: std.bytes.Bytes) -> Finished needs { std.sys.Process } {
+    let complaint = std.bytes.Bytes.new()
+    while (child.read_stderr_some(mut complaint) ?? 0) > 0 {}
+    let exit = std.sys.IoChild.close_exit(move child) ?? .Unknown
+    Finished { is_ok: exit is .Code(0), output, complaint: std.text.from_utf8_lossy(complaint).trim() }
+}
+
+pub fn run_program(p: Program) -> Finished needs { std.sys.Process } fails { Error } {
+    let child = launch(p)?
+    let output = std.bytes.Bytes.new()
+    while (child.read_stdout_some(mut output) ?? 0) > 0 {}
+    finish(move child, move output)
+}
+
+pub fn unpack_program(languages: Languages, p: Program) -> Snapshot needs { std.sys.Process } fails { Error } {
+    let child = launch(p)?
+    let unpacker = Unpacker.new()
+    let chunk = std.bytes.Bytes.with_capacity(READ_BYTES)
+    let problem: Option<Error> = .None
+    loop {
+        chunk.clear()
+        if (child.read_stdout_some(mut chunk) ?? 0) == 0 { break }
+        if (try unpacker.push(languages, chunk)) is .Err(e) {
+            problem = .Some(e.clone())
+            break
+        }
+    }
+    if problem is .Some(e) {
+        std.sys.IoChild.abort(move child)
+        fail e.clone()
+    }
+    let finished = finish(move child, std.bytes.Bytes.new())
+    if !finished.is_ok { fail Error { message: if finished.complaint.is_empty() { "${p.name} failed" } else { finished.complaint.clone() } } }
+    unpacker.finish(languages)?
+}

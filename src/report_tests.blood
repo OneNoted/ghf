@@ -1,0 +1,84 @@
+namespace ghf
+
+priv fn read_files(files: Vec<(str, str)>) -> Reading {
+    let languages = Languages.new()
+    let snapshot = Snapshot {}
+    let reports: Vec<FileReport> = []
+    for each in files {
+        let (path, text) = each
+        if FileReport.read(languages, path, text) is .Some(report) { reports.push(report.clone()) }
+        snapshot.files.push(SourceFile { path: path.clone(), bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(text)) })
+    }
+    Reading { snapshot, reports }
+}
+
+priv fn sample() -> Reading {
+    read_files([
+        ("src/a.zig", "fn a() void {}\nfn b() void {}\nfn c() void {}\ntest \"a\" {\n    try a();\n}\n"),
+        ("src/b.py", "x = 1\n"),
+        ("tests/test_b.py", "def test_empty():\n    pass\n"),
+        ("vendor/c.c", "int c;\n"),
+        ("README.md", "# Hi\n\nHello.\n"),
+        ("ci.yml", "# Runs the tests\na: 1\n"),
+        ("logo.svg", "<svg/>\n"),
+    ])
+}
+
+test "the report leads with code, tests and useless tests" {
+    let reading = sample()
+    let h = Heading { title: "a/b", detail: "v1", commit: "abc" }
+    let text = render_now(Screen {}, h, reading.reports, Survey.of(reading.reports))
+    assert text == """
+         a/b  v1  abc
+
+         Code       4   31%
+         Tests      5   38%
+         Comments   1    8%
+         Docs       2   15%
+         Config     1    8%
+         Total     13  lines
+
+         ● Zig 46%   ● Python 23%   ● Markdown 15%   ● YAML 15%
+
+         1 of 2 tests look useless
+              1  empty           tests/test_b.py:1
+
+         Not counted: fixtures and data 1  vendored or generated 1
+
+        """
+}
+
+test "every report fits a narrow terminal" {
+    let deep = "src/a-rather-long-folder-name/and-another-one/源代码/a_long_file_name.zig"
+    let body = "fn a() void {}\ntest \"a\" {}\n"
+    let old = read_files([(deep.clone(), "fn a() void {}\n")])
+    let new = read_files([(deep, body), ("lib/b.swift", "func b() {}\n"), ("web/c.ts", "let c = 1\n"), ("d.go", "var d = 1\n")])
+    let h = Heading { title: "an-organisation-name/a-repository-with-a-long-name", detail: "last 20 commits", commit: "0123456789ab..0123456789ab" }
+    for width in [40u64, 60, 80] {
+        let screen = Screen { width }
+        let survey = Survey.of(new.reports)
+        for text in [render_now(screen, h, new.reports, survey), render_change(screen, h, Change.between(old, new), false)] {
+            for line in text.split("\n") { assert "$width: $line" == "$width: ${if line.str_width() <= width { line.clone() } else { "too wide" }}" }
+        }
+    }
+}
+
+test "a change counts lines, tests and new useless tests" {
+    let old = sample()
+    let new = read_files([
+        ("src/a.zig", "fn a() void {}\nfn c() void {}\nfn d() void {}\ntest \"a\" {\n    try a();\n}\ntest \"later\" {}\n"),
+        ("lib/b.py", "x = 1\n"),
+        ("tests/test_b.py", "def test_empty():\n    pass\n"),
+        ("vendor/c.c", "int c;\nint d;\n"),
+        ("README.md", "# Hello\n\nHello.\n"),
+        ("ci.yml", "# Runs the tests\na: 1\n"),
+    ])
+    let change = Change.between(old, new)
+    assert change.lines.of(.Code) == Delta { added: 1, removed: 1 }
+    assert change.lines.of(.Tests) == Delta { added: 1, removed: 0 }
+    assert change.lines.of(.Docs) == Delta { added: 1, removed: 1 }
+    assert change.lines.total() == Delta { added: 3, removed: 2 }
+    assert change.cases == Delta { added: 1, removed: 0 }
+    assert [file.path.clone() for file in change.files] == ["src/a.zig", "README.md"]
+    assert [each.name.clone() for each in change.useless] == ["\"later\""]
+}

@@ -1,6 +1,5 @@
 name: release
 
-# Tag pushes (v1.2.3) publish a release; manual runs only build and upload artifacts.
 on:
   push:
     tags: ["v*"]
@@ -10,8 +9,9 @@ permissions:
   contents: read
 
 env:
-  RUST_TOOLCHAIN: "1.98.1"
-  # Ubuntu 22.04 runners link against glibc 2.35, the oldest glibc the binaries need.
+  BLOOD_VERSION: "0.0.19"
+  BLOOD_CC: clang-18
+  BLOOD_CPU: generic
   GLIBC_MAX: "2.35"
 
 jobs:
@@ -20,48 +20,59 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-22.04
+            runner: ubuntu-24.04
+            host: linux-x86_64
           - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-22.04-arm
+            runner: ubuntu-24.04-arm
+            host: linux-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Rust
+      - name: Install Blood
+        env:
+          HOST: ${{ matrix.host }}
         run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy,rustfmt
-          rustup default "$RUST_TOOLCHAIN"
+          base="https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION"
+          archive="blood-$BLOOD_VERSION-$HOST.tar.gz"
+          mkdir -p "$RUNNER_TEMP/download" "$RUNNER_TEMP/blood"
+          cd "$RUNNER_TEMP/download"
+          curl -fsSLO "$base/$archive"
+          curl -fsSLO "$base/SHA256SUMS.txt"
+          grep "  $archive\$" SHA256SUMS.txt | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
 
       - name: Check
         run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
+          blood check
+          blood lint
+          blood test
 
       - name: Build
-        run: cargo build --locked --release
+        run: blood build ghf.main -o ghf
 
       - name: Check glibc requirement
         run: |
-          need=$(objdump -T target/release/ghf | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1)
+          need=$(objdump -T ghf | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1)
           echo "binary needs $need"
           test "$(printf '%s\n' "${need#GLIBC_}" "$GLIBC_MAX" | sort -V | tail -n1)" = "$GLIBC_MAX"
 
       - name: Package
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          version=$(./ghf --version)
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
-            echo "tag $GITHUB_REF_NAME does not match Cargo.toml version $version" >&2
+            echo "tag $GITHUB_REF_NAME does not match version $version" >&2
             exit 1
           fi
-          name="ghf-$version-${{ matrix.target }}"
+          name="ghf-$version-$TARGET"
           mkdir -p "dist/$name/completions"
-          cp target/release/ghf LICENSE README.md "dist/$name/"
-          bin="dist/$name/ghf"
-          "$bin" --completions bash > "dist/$name/completions/ghf.bash"
-          "$bin" --completions fish > "dist/$name/completions/ghf.fish"
-          "$bin" --completions zsh > "dist/$name/completions/_ghf"
-          "$bin" --version
+          cp ghf LICENSE README.md THIRD-PARTY-NOTICES.md "dist/$name/"
+          ./ghf --completions bash > "dist/$name/completions/ghf.bash"
+          ./ghf --completions fish > "dist/$name/completions/ghf.fish"
+          ./ghf --completions zsh > "dist/$name/completions/_ghf"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

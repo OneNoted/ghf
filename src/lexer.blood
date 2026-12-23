@@ -1,0 +1,182 @@
+namespace ghf
+
+@derive(Copy, Eq, Ord, Show)
+pub enum LineKind { Blank, Comment, Code }
+
+@derive(Copy, Eq, Show)
+pub enum TokenKind { Word, Text, Mark }
+
+@derive(Copy)
+pub struct Token {
+    pub kind: TokenKind
+    pub at: u32
+    pub end: u32
+    pub line: u32
+    pub column: u32
+}
+
+pub struct Source {
+    pub tokens: Vec<Token>
+    pub lines: Vec<LineKind>
+}
+
+@derive(Copy)
+priv struct Cursor {
+    at: u64 = 0
+    line_start: u64 = 0
+}
+
+pub fn lex(text: [u8], language: LanguageId) -> Source {
+    let rule: view CommentRule = COMMENT_RULES[language.comments().index()]
+    let strings = language.strings()
+    let source = Source { tokens: [], lines: [.Blank] }
+    let cursor = Cursor {}
+    if matches_at(text, 0, b"#!") { source.cover(text, mut cursor, line_end(text, 0), .Comment) }
+    while cursor.at < text.len() {
+        let c = text[cursor.at]
+        if c == '\n' {
+            source.lines.push(.Blank)
+            cursor = Cursor { at: cursor.at + 1, line_start: cursor.at + 1 }
+            continue
+        }
+        if is_space(c) {
+            cursor.at += 1
+            continue
+        }
+        if comment_end(text, cursor, rule, strings) is .Some(end) {
+            source.cover(text, mut cursor, end, .Comment)
+            continue
+        }
+        let after_word = cursor.at > 0 && is_word(text[cursor.at - 1])
+        if !after_word || !is_word(c) {
+            if literal_end(text, cursor.at, strings) is .Some(end) {
+                let is_docs = (strings is .Python && opens_docstring(text, cursor, source.tokens)) || follows_doc_attribute(text, source.tokens)
+                source.take(text, mut cursor, std.num.max(end, cursor.at + 1), .Text, if is_docs { .Comment } else { .Code })
+                continue
+            }
+        }
+        if strings is .Script && c == '/' && expects_value(text, source.tokens) {
+            if regex_end(text, cursor.at) is .Some(end) {
+                source.take(text, mut cursor, end, .Text, .Code)
+                continue
+            }
+        }
+        let end = cursor.at + 1
+        if is_word(c) {
+            while end < text.len() && is_word(text[end]) { end += 1 }
+            source.take(text, mut cursor, end, .Word, .Code)
+        } else {
+            source.take(text, mut cursor, end, .Mark, .Code)
+        }
+    }
+    if text.is_empty() || text[text.len() - 1] == '\n' { source.lines.truncate(source.lines.len() - 1) }
+    source
+}
+
+pub fn Source.take(mut s: Source, text: [u8], mut cursor: Cursor, end: u64, kind: TokenKind, line: LineKind) {
+    s.tokens.push(Token {
+        kind,
+        at: cursor.at.to_u32(),
+        end: end.to_u32(),
+        line: (s.lines.len() - 1).to_u32(),
+        column: (cursor.at - cursor.line_start).to_u32(),
+    })
+    s.cover(text, mut cursor, end, line)
+}
+
+pub fn Source.cover(mut s: Source, text: [u8], mut cursor: Cursor, end: u64, kind: LineKind) {
+    let stop = std.num.min(end, text.len())
+    while cursor.at < stop {
+        let newline = std.bytes.find_byte(text, cursor.at, stop, '\n')
+        let last = s.lines.len() - 1
+        if s.lines[last] < kind && (kind is .Code || skip_space(text, cursor.at) < newline) { s.lines[last] = kind }
+        if newline == stop {
+            cursor.at = stop
+            return
+        }
+        s.lines.push(.Blank)
+        cursor = Cursor { at: newline + 1, line_start: newline + 1 }
+        if cursor.at == stop && kind is .Code { return }
+    }
+}
+
+priv fn comment_end(text: [u8], cursor: Cursor, rule: CommentRule, strings: Strings) -> Option<u64> {
+    let at = cursor.at
+    let first = skip_space(text, cursor.line_start) == at
+    if !rule.starts_line || first {
+        if matches_at(text, at, rule.open) { return .Some(block_end(text, at, rule.open, rule.close, rule.nests)) }
+        if matches_at(text, at, rule.other_open) {
+            return .Some(block_end(text, at, rule.other_open, rule.other_close, true))
+        }
+    }
+    let bare = strings is .Shell && at > cursor.line_start && !is_one_of(text[at - 1], b" \t;()|&")
+    if bare { return .None }
+    if rule.style is .Rem {
+        let rest = std.text.from_utf8_lossy(text[at..std.num.min(at + 4, text.len())])
+        if first && (std.text.ascii_lower_str(rest) == rule.line || rest.starts_with(rule.other_line)) {
+            return .Some(line_end(text, at))
+        }
+        return .None
+    }
+    if rule.style is .VimQuote && !first { return .None }
+    if matches_at(text, at, rule.line) || matches_at(text, at, rule.other_line) { return .Some(line_end(text, at)) }
+    .None
+}
+
+priv fn block_end(text: [u8], at: u64, open: str, close: str, nests: bool) -> u64 {
+    let depth: u64 = 1
+    let i = at + open.len()
+    while i < text.len() {
+        if matches_at(text, i, close) {
+            i += close.len()
+            depth -= 1
+            if depth == 0 { return i }
+        } else if nests && matches_at(text, i, open) {
+            i += open.len()
+            depth += 1
+        } else {
+            i += 1
+        }
+    }
+    text.len()
+}
+
+priv fn opens_docstring(text: [u8], cursor: Cursor, tokens: [Token]) -> bool {
+    if skip_space(text, cursor.line_start) != cursor.at { return false }
+    if tokens.is_empty() { return true }
+    let before = text[tokens[tokens.len() - 1].at.to_u64()]
+    before == ':' || (cursor.at == cursor.line_start && !is_one_of(before, b"(,[{=+"))
+}
+
+priv fn follows_doc_attribute(text: [u8], tokens: [Token]) -> bool {
+    if tokens.len() < 2 || text[tokens[tokens.len() - 2].at.to_u64()] != '@' { return false }
+    let last = tokens[tokens.len() - 1]
+    let word = text[last.at.to_u64()..last.end.to_u64()]
+    word.eq(b"doc") || word.eq(b"moduledoc") || word.eq(b"typedoc")
+}
+
+priv fn expects_value(text: [u8], tokens: [Token]) -> bool {
+    if tokens.is_empty() { return true }
+    let last = tokens[tokens.len() - 1]
+    match last.kind {
+        .Text => false
+        .Mark => !is_one_of(text[last.at.to_u64()], b")]}")
+        .Word => {
+            let word = text[last.at.to_u64()..last.end.to_u64()]
+            word.eq(b"return") || word.eq(b"typeof") || word.eq(b"case") || word.eq(b"in") || word.eq(b"of")
+        }
+    }
+}
+
+priv fn regex_end(text: [u8], at: u64) -> Option<u64> {
+    let in_class = false
+    let i = at + 1
+    while i < text.len() && text[i] != '\n' {
+        let c = text[i]
+        if c == '/' && !in_class { return .Some(i + 1) }
+        if c == '[' { in_class = true }
+        if c == ']' { in_class = false }
+        i += if c == '\\' { 2 } else { 1 }
+    }
+    .None
+}

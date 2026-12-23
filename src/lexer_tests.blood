@@ -1,0 +1,45 @@
+namespace ghf
+
+priv fn count_lines(path: str, text: str) -> (u64, u64, u64) {
+    let id = Languages.new().of_path(path) ?? return (0, 0, 0)
+    let source = lex(text, id)
+    let of_kind = [source.lines.count({ line => line == kind }) for kind in [LineKind.Code, LineKind.Comment, LineKind.Blank]]
+    (of_kind[0], of_kind[1], of_kind[2])
+}
+
+test "code, comments and blank lines are told apart" {
+    assert count_lines("a.c", "int a; // x\n\n/* one\n\n   two */\nint b;\n") == (2, 2, 2)
+    assert count_lines("a.py", "# note\nx = 1\n\n") == (1, 1, 1)
+    assert count_lines("a.html", "<p>hi</p>\n<!-- a\nb -->\n") == (1, 2, 0)
+    assert count_lines("a.lua", "--[[ a\nb ]]\nx = 1 -- c\n") == (1, 2, 0)
+}
+
+test "a last line without a newline still counts" {
+    assert count_lines("a.c", "int a;") == (1, 0, 0)
+    assert count_lines("a.c", "") == (0, 0, 0)
+}
+
+test "comment markers inside strings are code" {
+    assert count_lines("a.c", "char *a = \"/*\";\nint b;\n") == (2, 0, 0)
+    assert count_lines("a.go", "a := `\n// no\n\n`\n") == (4, 0, 0)
+    assert count_lines("a.js", "let a = `$${b(`/*`)}`\nlet c = /[/*]\"/\nlet d\n") == (3, 0, 0)
+    assert count_lines("a.sh", "echo $# '# no'\necho a#b\n# yes\n") == (2, 1, 0)
+}
+
+test "Rust lifetimes and raw strings do not open strings" {
+    assert count_lines("a.rs", "fn a<'a>(x: &'a str) {}\n// c\nlet q = '\"';\n// d\n") == (2, 2, 0)
+    assert count_lines("a.rs", "let a = r#\"\n// no \"\n\"#;\n") == (3, 0, 0)
+    assert count_lines("a.rs", "/* a /* b */ c */\nfn a() {}\n") == (1, 1, 0)
+}
+
+test "Blood strings may hold strings and span lines" {
+    assert count_lines("a.blood", "let a = \"$${f(\"// no\")}\"\n// yes\n") == (1, 1, 0)
+    assert count_lines("a.blood", "let a = \"\"\"\n    // \"no\"\n\n    \"\"\"\nlet b = 1\n") == (5, 0, 0)
+    assert count_lines("a.blood", "#!/usr/bin/env blood\n/// docs\nfn a() {}\n") == (1, 2, 0)
+    assert count_lines("a.blood", "let a = '\"'\nlet b = r\"\\\"\n// yes\n") == (2, 1, 0)
+}
+
+test "a Python docstring is a comment and other block strings are code" {
+    assert count_lines("a.py", "def f():\n    \"\"\"Docs\n\n    more\"\"\"\n    return 1\n") == (2, 2, 1)
+    assert count_lines("a.py", "x = \"\"\"\n# no\n\"\"\"\n") == (3, 0, 0)
+}

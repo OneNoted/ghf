@@ -1,0 +1,231 @@
+namespace ghf
+
+pub fn literal_end(text: [u8], at: u64, strings: Strings) -> Option<u64> {
+    match strings {
+        .None | .Markup => .None
+        .Quoted => quoted(text, at)
+        .Triple => {
+            if triple(text, at) is .Some(end) { return .Some(end) }
+            if text[at] == '`' { .Some(escaped_end(text, at + 1, '`', .Ends)) } else { quoted(text, at) }
+        }
+        .Go => if text[at] == '`' { .Some(until(text, at + 1, b"`")) } else { quoted(text, at) }
+        .Zig => if matches_at(text, at, b"\\\\") { .Some(line_end(text, at)) } else { quoted(text, at) }
+        .Python => python(text, at)
+        .Rust => rust(text, at)
+        .Blood => blood(text, at)
+        .Script => if text[at] == '`' { .Some(template_end(text, at + 1)) } else { quoted(text, at) }
+        .Cpp => cpp(text, at)
+        .CSharp => csharp(text, at)
+        .Swift => swift(text, at)
+        .Shell => shell(text, at)
+        .Doubled => if text[at] == '\'' || text[at] == '"' { .Some(doubled_end(text, at)) } else { .None }
+        .Lisp => lisp(text, at)
+        .Lua => if lua(text, at) is .Some(end) { .Some(end) } else { quoted(text, at) }
+        .Nix => nix(text, at)
+    }
+}
+
+priv fn until(text: [u8], from: u64, close: [u8]) -> u64 {
+    match find(text, from, close) {
+        .Some(at) => at + close.len()
+        .None => text.len()
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Newline { Ends, Continues }
+
+priv fn escaped_end(text: [u8], from: u64, quote: u8, newline: Newline) -> u64 {
+    let i = from
+    while i < text.len() {
+        let c = text[i]
+        if c == quote { return i + 1 }
+        if c == '\n' && newline is .Ends { return i }
+        i += if c == '\\' { 2 } else { 1 }
+    }
+    text.len()
+}
+
+priv fn quoted(text: [u8], at: u64) -> Option<u64> {
+    let c = text[at]
+    if c != '"' && c != '\'' { return .None }
+    .Some(escaped_end(text, at + 1, c, .Ends))
+}
+
+priv fn triple(text: [u8], at: u64) -> Option<u64> {
+    if !matches_at(text, at, b"\"\"\"") { return .None }
+    .Some(until(text, at + 3, b"\"\"\""))
+}
+
+priv fn doubled_end(text: [u8], at: u64) -> u64 {
+    let i = at + 1
+    while i < text.len() && text[i] != '\n' {
+        if text[i] == text[at] {
+            if i + 1 == text.len() || text[i + 1] != text[at] { return i + 1 }
+            i += 1
+        }
+        i += 1
+    }
+    i
+}
+
+priv fn python(text: [u8], at: u64) -> Option<u64> {
+    let i = at
+    while i < text.len() && i < at + 2 && is_one_of(text[i], b"rRbBuUfFtT") { i += 1 }
+    if i == text.len() || (text[i] != '"' && text[i] != '\'') { return .None }
+    let block: [u8; 3] = if text[i] == '"' { b"\"\"\"" } else { b"'''" }
+    if !matches_at(text, i, block) { return .Some(escaped_end(text, i + 1, text[i], .Ends)) }
+    let end = i + 3
+    while end < text.len() {
+        if matches_at(text, end, block) { return .Some(end + 3) }
+        end += if text[end] == '\\' { 2 } else { 1 }
+    }
+    .Some(text.len())
+}
+
+priv fn raw_hashes(text: [u8], at: u64) -> Option<u64> {
+    let quote = at
+    while quote < text.len() && text[quote] == '#' { quote += 1 }
+    if quote == text.len() || text[quote] != '"' { return .None }
+    let hashes = quote - at
+    let i = quote + 1
+    while i < text.len() {
+        i = std.bytes.find_byte(text, i, text.len(), '"') + 1
+        let k: u64 = 0
+        while k < hashes && i + k < text.len() && text[i + k] == '#' { k += 1 }
+        if k == hashes { return .Some(std.num.min(i + k, text.len())) }
+    }
+    .Some(text.len())
+}
+
+priv fn rust(text: [u8], at: u64) -> Option<u64> {
+    let i = if text[at] == 'b' || text[at] == 'c' { at + 1 } else { at }
+    if i == text.len() { return .None }
+    if text[i] == 'r' { return raw_hashes(text, i + 1) }
+    if text[i] == '"' { return .Some(escaped_end(text, i + 1, '"', .Continues)) }
+    if text[i] != '\'' || i + 2 >= text.len() { return .None }
+    if text[i + 1] == '\\' { return .Some(escaped_end(text, i + 1, '\'', .Ends)) }
+    let end = i + 2
+    while end < text.len() && text[end] >= 128 && text[end] < 192 { end += 1 }
+    if end < text.len() && text[end] == '\'' { .Some(end + 1) } else { .None }
+}
+
+priv fn cpp(text: [u8], at: u64) -> Option<u64> {
+    if !matches_at(text, at, b"R\"") { return quoted(text, at) }
+    let open = std.bytes.find_byte(text, at, text.len(), '(')
+    if open == text.len() { return .Some(open) }
+    let close = std.bytes.Bytes.new()
+    close.push_byte(')')
+    close.push_bytes(text[at + 2..open])
+    close.push_byte('"')
+    .Some(until(text, open, close))
+}
+
+priv fn csharp(text: [u8], at: u64) -> Option<u64> {
+    let i = at
+    while i < text.len() && (text[i] == '$' || text[i] == '@') { i += 1 }
+    if i == text.len() || (i > at && text[i] != '"') { return .None }
+    if !is_one_of('@', text[at..i]) {
+        return if triple(text, i) is .Some(end) { .Some(end) } else { quoted(text, i) }
+    }
+    let end = i + 1
+    while end < text.len() {
+        if text[end] == '"' {
+            if end + 1 == text.len() || text[end + 1] != '"' { return .Some(end + 1) }
+            end += 1
+        }
+        end += 1
+    }
+    .Some(text.len())
+}
+
+priv fn swift(text: [u8], at: u64) -> Option<u64> {
+    if triple(text, at) is .Some(end) { return .Some(end) }
+    if text[at] == '#' { return raw_hashes(text, at) }
+    if text[at] == '"' { .Some(escaped_end(text, at + 1, '"', .Ends)) } else { .None }
+}
+
+priv fn shell(text: [u8], at: u64) -> Option<u64> {
+    let c = text[at]
+    if c == '\\' { return .Some(std.num.min(at + 2, text.len())) }
+    if c == '\'' { return .Some(until(text, at + 1, b"'")) }
+    if c == '"' { return .Some(escaped_end(text, at + 1, '"', .Continues)) }
+    .None
+}
+
+priv fn lisp(text: [u8], at: u64) -> Option<u64> {
+    if text[at] == '\\' { return .Some(std.num.min(at + 2, text.len())) }
+    if text[at] == '"' { .Some(escaped_end(text, at + 1, '"', .Continues)) } else { .None }
+}
+
+priv fn lua(text: [u8], at: u64) -> Option<u64> {
+    if text[at] != '[' { return .None }
+    let open = at + 1
+    while open < text.len() && text[open] == '=' { open += 1 }
+    if open == text.len() || text[open] != '[' { return .None }
+    let close = std.bytes.Bytes.new()
+    close.push_byte(']')
+    close.push_bytes(text[at + 1..open])
+    close.push_byte(']')
+    .Some(until(text, open, close))
+}
+
+priv fn nix(text: [u8], at: u64) -> Option<u64> {
+    if matches_at(text, at, b"''") { return .Some(until(text, at + 2, b"''")) }
+    if text[at] == '"' { .Some(escaped_end(text, at + 1, '"', .Continues)) } else { .None }
+}
+
+priv fn template_end(text: [u8], from: u64) -> u64 {
+    let i = from
+    while i < text.len() {
+        if text[i] == '`' { return i + 1 }
+        if matches_at(text, i, b"${") {
+            i = hole_end(text, i + 2, .Script)
+        } else {
+            i += if text[i] == '\\' { 2 } else { 1 }
+        }
+    }
+    text.len()
+}
+
+priv fn hole_end(text: [u8], from: u64, strings: Strings) -> u64 {
+    let depth: u64 = 0
+    let i = from
+    while i < text.len() {
+        if literal_end(text, i, strings) is .Some(end) {
+            i = end
+            continue
+        }
+        if text[i] == '{' { depth += 1 }
+        if text[i] == '}' {
+            if depth == 0 { return i + 1 }
+            depth -= 1
+        }
+        i += 1
+    }
+    text.len()
+}
+
+priv fn blood(text: [u8], at: u64) -> Option<u64> {
+    let c = text[at]
+    if c == '\'' { return .Some(escaped_end(text, at + 1, '\'', .Ends)) }
+    if c == 'r' { return raw_hashes(text, at + 1) }
+    if (c == 'b' || c == 'c') && matches_at(text, at + 1, b"\"") {
+        return .Some(escaped_end(text, at + 2, '"', .Continues))
+    }
+    if c != '"' { return .None }
+    let block = matches_at(text, at, b"\"\"\"")
+    let i = if block { at + 3 } else { at + 1 }
+    while i < text.len() {
+        if text[i] == '"' && !block { return .Some(i + 1) }
+        if text[i] == '\n' && block {
+            i = skip_space(text, i + 1)
+            if matches_at(text, i, b"\"\"\"") { return .Some(i + 3) }
+        } else if matches_at(text, i, b"${") {
+            i = hole_end(text, i + 2, .Blood)
+        } else {
+            i += if text[i] == '\\' || matches_at(text, i, b"$$") { 2 } else { 1 }
+        }
+    }
+    .Some(text.len())
+}

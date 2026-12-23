@@ -1,0 +1,202 @@
+namespace ghf
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Code, Config, Data, Prose, Text }
+
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum Comments {
+    None, Apostrophe, Bang, Begin, Block, Cobol, Coffee, D, Dash, FSharp, Hash, HashBlock, HashSlash, Haskell, Julia,
+    Lean, Lisp, Lua, Markup, Paren, Pascal, Percent, PercentBlock, Pod, PowerShell, Rem, Semi, SemiHash, Slash,
+    SlashLine, SlashNested, Sql, VimQuote,
+}
+
+pub struct CommentRule {
+    pub style: Comments
+    pub line: str = ""
+    pub other_line: str = ""
+    pub open: str = ""
+    pub close: str = ""
+    pub other_open: str = ""
+    pub other_close: str = ""
+    pub nests: bool = false
+    pub starts_line: bool = false
+}
+
+pub const COMMENT_RULES: [CommentRule; 33] = [
+    CommentRule { style: .None },
+    CommentRule { style: .Apostrophe, line: "'" },
+    CommentRule { style: .Bang, line: "!" },
+    CommentRule { style: .Begin, line: "#", open: "=begin", close: "=end", starts_line: true },
+    CommentRule { style: .Block, open: "/*", close: "*/" },
+    CommentRule { style: .Cobol, line: "*>" },
+    CommentRule { style: .Coffee, line: "#", open: "###", close: "###" },
+    CommentRule { style: .D, line: "//", open: "/*", close: "*/", other_open: "/+", other_close: "+/" },
+    CommentRule { style: .Dash, line: "--" },
+    CommentRule { style: .FSharp, line: "//", open: "(*", close: "*)" },
+    CommentRule { style: .Hash, line: "#" },
+    CommentRule { style: .HashBlock, line: "#", open: "/*", close: "*/" },
+    CommentRule { style: .HashSlash, line: "#", other_line: "//", open: "/*", close: "*/" },
+    CommentRule { style: .Haskell, line: "--", open: "{-", close: "-}", nests: true },
+    CommentRule { style: .Julia, line: "#", open: "#=", close: "=#", nests: true },
+    CommentRule { style: .Lean, line: "--", open: "/-", close: "-/", nests: true },
+    CommentRule { style: .Lisp, line: ";", open: "#|", close: "|#", nests: true },
+    CommentRule { style: .Lua, line: "--", open: "--[[", close: "]]" },
+    CommentRule { style: .Markup, open: "<!--", close: "-->" },
+    CommentRule { style: .Paren, open: "(*", close: "*)", nests: true },
+    CommentRule { style: .Pascal, line: "//", open: "{", close: "}", other_open: "(*", other_close: "*)" },
+    CommentRule { style: .Percent, line: "%" },
+    CommentRule { style: .PercentBlock, line: "%", open: "/*", close: "*/" },
+    CommentRule { style: .Pod, line: "#", open: "=pod", close: "=cut", starts_line: true },
+    CommentRule { style: .PowerShell, line: "#", open: "<#", close: "#>" },
+    CommentRule { style: .Rem, line: "rem ", other_line: "::", starts_line: true },
+    CommentRule { style: .Semi, line: ";" },
+    CommentRule { style: .SemiHash, line: ";", other_line: "#" },
+    CommentRule { style: .Slash, line: "//", open: "/*", close: "*/" },
+    CommentRule { style: .SlashLine, line: "//" },
+    CommentRule { style: .SlashNested, line: "//", open: "/*", close: "*/", nests: true },
+    CommentRule { style: .Sql, line: "--", open: "/*", close: "*/" },
+    CommentRule { style: .VimQuote, line: "\"", starts_line: true },
+]
+
+@derive(Copy, Eq, Show)
+pub enum Strings {
+    None, Blood, CSharp, Cpp, Doubled, Go, Lisp, Lua, Markup, Nix, Python, Quoted, Rust, Script, Shell, Swift, Triple, Zig,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Dialect { None, Blood, CSharp, Cpp, D, Elixir, Go, Jvm, Lua, Php, Python, Ruby, Rust, Script, Swift, Zig }
+
+pub struct Language {
+    pub name: str
+    pub kind: Kind = .Code
+    pub color: u32 = 0x8B949E
+    pub extensions: str = ""
+    pub filenames: str = ""
+    pub interpreters: str = ""
+    pub comments: Comments = .None
+    pub strings: Strings = .None
+    pub tests: Dialect = .None
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct LanguageId { priv raw: u64 }
+
+pub fn LanguageId.name(id: LanguageId) -> str { LANGUAGES[id.raw].name.clone() }
+
+pub fn LanguageId.kind(id: LanguageId) -> Kind { LANGUAGES[id.raw].kind }
+
+pub fn LanguageId.color(id: LanguageId) -> u32 { LANGUAGES[id.raw].color }
+
+pub fn LanguageId.comments(id: LanguageId) -> Comments { LANGUAGES[id.raw].comments }
+
+pub fn LanguageId.strings(id: LanguageId) -> Strings { LANGUAGES[id.raw].strings }
+
+pub fn LanguageId.tests(id: LanguageId) -> Dialect { LANGUAGES[id.raw].tests }
+
+pub struct Languages {
+    priv extensions: Map<str, LanguageId>
+    priv filenames: Map<str, LanguageId>
+    priv interpreters: Map<str, LanguageId>
+}
+
+priv fn add_words(mut map: Map<str, LanguageId>, words: str, id: LanguageId) {
+    for word in words.split(" ") {
+        if !word.is_empty() && !map.contains_str(word) { map.insert(word.clone(), id) }
+    }
+}
+
+pub fn Languages.new() -> Languages {
+    let all = Languages { extensions: Map.new(), filenames: Map.new(), interpreters: Map.new() }
+    for raw in 0..LANGUAGES.len() {
+        let id = LanguageId { raw }
+        add_words(mut all.extensions, LANGUAGES[raw].extensions, id)
+        add_words(mut all.filenames, LANGUAGES[raw].filenames, id)
+        add_words(mut all.interpreters, LANGUAGES[raw].interpreters, id)
+    }
+    all
+}
+
+pub fn Languages.of_path(all: Languages, path: str) -> Option<LanguageId> {
+    let name = std.text.ascii_lower_str(file_name(path))
+    if all.filenames.lookup_str(name) is .Some(id) { return .Some(id) }
+    let from: u64 = 1
+    while (try name.find_from(".", from)) is .Ok(dot) {
+        if all.extensions.lookup_str(name[dot + 1..]) is .Some(id) { return .Some(id) }
+        from = dot + 1
+    }
+    .None
+}
+
+pub fn Languages.detect(all: Languages, path: str, head: [u8]) -> Option<LanguageId> {
+    if all.of_path(path) is .Some(id) { return .Some(id) }
+    let name = std.text.ascii_lower_str(file_name(path))
+    if name.contains(".") { return .None }
+    if is_doc_name(name) { all.extensions.lookup_str("txt") } else { all.of_shebang(head) }
+}
+
+priv const DOC_NAMES: str = "readme changelog changes history news contributing license licence unlicense copying authors contributors notice maintainers"
+
+pub fn is_doc_name(name: str) -> bool {
+    for each in DOC_NAMES.split(" ") {
+        if name == each || (name.starts_with(each) && name.byte(each.len()) == '-') { return true }
+    }
+    false
+}
+
+pub const SHEBANG_BYTES: u64 = 256
+
+pub fn Languages.of_shebang(all: Languages, head: [u8]) -> Option<LanguageId> {
+    if !matches_at(head, 0, b"#!") { return .None }
+    let line = std.text.from_utf8_lossy(head[2..line_end(head, 0)])
+    for word in line.split(" ") {
+        let program = file_name(word.trim())
+        if program.is_empty() || program == "env" || program.starts_with("-") || program.contains("=") { continue }
+        if all.interpreters.lookup_str(program) is .Some(id) { return .Some(id) }
+        return all.interpreters.lookup_str(program.trim_bytes { c => std.text.is_ascii_digit(c) || c == '.' })
+    }
+    .None
+}
+
+pub fn file_name(path: str) -> str {
+    let slash = path.rfind("/") ?? return path.clone()
+    path[slash + 1..].clone()
+}
+
+test "each comment style has its own row in order" {
+    for i in 0..COMMENT_RULES.len() { assert COMMENT_RULES[i].style.index() == i }
+}
+
+priv fn name_of(all: Languages, path: str) -> str {
+    let id = all.of_path(path) ?? return ""
+    id.name()
+}
+
+test "a file's name decides its language" {
+    let all = Languages.new()
+    assert name_of(all, "src/main.rs") == "Rust"
+    assert name_of(all, "compiler/lex.blood") == "Blood"
+    assert name_of(all, "include/zlib.h") == "C"
+    assert name_of(all, "Dockerfile") == "Dockerfile"
+    assert name_of(all, "web/app.test.tsx") == "TSX"
+    assert name_of(all, "docs/README.MD") == "Markdown"
+    assert name_of(all, ".cursor/rules/style.mdc") == "Markdown"
+    assert name_of(all, "photo.png") == ""
+}
+
+test "a doc without an extension is still read" {
+    let all = Languages.new()
+    for path in ["README", "LICENSE", "LICENSE-MIT", "docs/CHANGELOG"] {
+        let found = all.detect(path, b"Hello\n")
+        assert found is .Some(id) && id.name() == "Text"
+    }
+    assert all.detect("readmes", b"Hello\n") is .None
+}
+
+test "scripts are recognized by their first line" {
+    let all = Languages.new()
+    let python = all.of_shebang(b"#!/usr/bin/env python3\n")
+    assert python is .Some(id) && id.name() == "Python"
+    let blood = all.of_shebang(b"#!/usr/bin/env -S blood run\n")
+    assert blood is .Some(id) && id.name() == "Blood"
+    assert all.of_shebang(b"plain text") is .None
+}

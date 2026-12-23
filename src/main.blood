@@ -1,0 +1,124 @@
+namespace ghf
+
+priv const VERSION: str = "0.2.0"
+priv const AFTER_HELP: str = "Examples:\n  ghf BurntSushi/ripgrep            line counts, and tests that look useless\n  ghf BurntSushi/ripgrep 14.1.0     the same at a tag, branch or commit\n  ghf BurntSushi/ripgrep -n 20      what the last 20 commits changed\n  ghf . v1.0..v2.0                  what changed between two points, in a local folder\n  ghf . --tests                     every test that looks useless, with its location\n\nThe total covers code, tests, comments, docs, examples and config, without blank lines.\nVendored and generated files, fixtures and bulk data are left out of it.\n\nA test looks useless when nothing can make it run, it is empty, it always passes,\nit asserts nothing (even through its helpers), or it copies a test beside it.\nghf reads the code without running it, so check a test before you delete it.\n\nPrivate repositories use GH_TOKEN, GITHUB_TOKEN or `gh auth token`.\n"
+
+@derive(cli.Command)
+priv struct Cli {
+    @cli.Command(positional: true, value_name: "REPO", help: "owner/repo, a GitHub address, a folder or a .tar.gz file (default: .)") target: Option<str>
+    @cli.Command(positional: true, value_name: "AT", help: "a branch, tag or commit, or two of them as FROM..TO") at: Option<str>
+    @cli.Command(short: "n", value_name: "N", help: "show what the last N commits changed") last: Option<u64>
+    @cli.Command(short: "t", help: "list every test that looks useless") tests: bool
+    @cli.Command(short: "f", help: "list every file") files: bool
+    @cli.Command(short: "l", help: "list every language") languages: bool
+    @cli.Command(help: "print JSON") json: bool
+    @cli.Command(value_name: "WHEN", default: "auto", help: "auto, always or never") color: str
+}
+
+priv fn command_spec() -> cli.Spec {
+    let spec = cli.root("ghf", "Count a repository's code, tests, comments and docs, and find its useless tests")
+    cli.Command.spec<Cli>(mut spec, cli.ROOT_CMD)
+    cli.with_version(cli.with_after_help(move spec, AFTER_HELP), VERSION)
+}
+
+priv fn read_view(c: Cli, found: View) -> View fails { Error } {
+    let view = if c.at is .Some(text) { View.parse(text)? } else { found.clone() }
+    let .Some(count) = c.last else { return view }
+    if count == 0 { fail Error { message: "--last needs at least 1 commit" } }
+    match view {
+        .Now => .Between { from: "HEAD~$count", to: "HEAD" }
+        .At { name } => .Between { from: "$name~$count", to: name.clone() }
+        .Between { .. } => fail Error { message: "use either --last or FROM..TO, not both" }
+    }
+}
+
+priv fn short(commit: str) -> str { if commit.len() > 12 { commit[..12].clone() } else { commit.clone() } }
+
+priv fn load(languages: Languages, target: Target, names: Vec<str>) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Error } {
+    match target {
+        .Github { repo } => read_github(languages, repo, if names.is_empty() { ["HEAD"] } else { names.clone() })?
+        .Folder { path } => {
+            if names.is_empty() { [Commit { id: "", snapshot: read_folder(languages, path) }] } else { read_local(languages, path, names)? }
+        }
+        .Archive { path } => {
+            if !names.is_empty() { fail Error { message: "$path has no history to look through" } }
+            [Commit { id: "", snapshot: read_archive(languages, path)? }]
+        }
+    }
+}
+
+priv fn Commit.read_reports(move c: Commit, languages: Languages) -> Reading needs { std.tasks.Tasks } {
+    Reading { reports: c.snapshot.read_all(languages), snapshot: move c.snapshot }
+}
+
+priv fn title_of(target: Target) -> str needs { std.sys.Fs } {
+    match target {
+        .Github { repo } => repo.full_name()
+        .Folder { path } => if path == "." { file_name(std.path.resolve(path) ?? path.clone()) } else { path.clone() }
+        .Archive { path } => path.clone()
+    }
+}
+
+priv fn run(c: Cli, screen: Screen) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.tasks.Tasks } fails { Error } {
+    let (target, found) = Target.parse(c.target ?? ".")?
+    let view = read_view(c, found)?
+    let languages = Languages.new()
+    let title = title_of(target)
+    if view is .Between { from, to } {
+        let commits = load(languages, target, [from.clone(), to.clone()])?
+        let range = "${short(commits[0].id)}..${short(commits[1].id)}"
+        let after = (commits.pop() ?? fail Error { message: "nothing to compare" }).read_reports(languages)
+        let before = (commits.pop() ?? fail Error { message: "nothing to compare" }).read_reports(languages)
+        let change = Change.between(before, after)
+        let detail = if c.last is .Some(count) { "last ${counted(count, "commit", "commits")}" } else { "$from to $to" }
+        let h = Heading { title, detail, commit: range }
+        return if c.json { change_json(h, change) } else { render_change(screen, h, change, c.files) }
+    }
+    let name: Option<str> = if view is .At(at) { .Some(at.clone()) } else { .None }
+    let commits = load(languages, target, if name is .Some(at) { [at.clone()] } else { [] })?
+    let commit = short(commits[0].id)
+    let reports = commits[0].snapshot.read_all(languages)
+    let survey = Survey.of(reports)
+    let h = Heading { title, detail: name ?? "", commit }
+    if c.json { return now_json(h, reports, survey) }
+    if c.tests { return render_useless(screen, h, survey) }
+    if c.files { return render_files(screen, h, reports) }
+    if c.languages { return render_languages(screen, h, reports) }
+    render_now(screen, h, reports, survey)
+}
+
+priv fn screen_for(color: std.sys.ColorMode) -> Screen needs { std.sys.Env, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
+    let screen = Screen {}
+    if std.sys.Stdio.is_tty(1) {
+        let fd = std.os.from_raw(1)
+        if (try std.sys.Tty.winsize(fd)) is .Ok(size) && size.cols > 0 { screen.width = size.cols.to_u64() }
+        let _ = std.os.into_raw(move fd)
+    }
+    if color.is_enabled(1) {
+        let depth = std.sys.Env.var("COLORTERM") ?? ""
+        screen.palette = if depth == "truecolor" || depth == "24bit" { .Full } else { .Basic }
+    }
+    screen
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Tty.Live, std.os.Argv, std.os.Libc, std.tasks.PoolTasks } {
+        std.sys.Process.ignore_sigpipe()
+        try {
+            let c = cli.Command.decode<Cli>(cli.matches(command_spec(), std.os.args())?, cli.ROOT_CMD)?
+            let color = std.sys.ColorMode.parse(c.color) ?? fail Error { message: "--color takes auto, always or never" }
+            let _ = std.sys.Stdio.write_out_or_broken_pipe(run(c, screen_for(color))?)?
+            0
+        } catch {
+            Error { message } => {
+                std.sys.Stdio.eprintln("ghf: ${clean(message)}")
+                1
+            }
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("ghf: could not write the report: ${kind.message()}")
+                1
+            }
+            usage => cli.report(move usage)
+        }
+    }
+}

@@ -1,0 +1,105 @@
+namespace ghf
+
+@derive(Copy, Eq)
+pub enum Palette { Plain, Basic, Full }
+
+@derive(Copy)
+pub struct Screen {
+    pub palette: Palette = .Plain
+    pub width: u64 = 80
+}
+
+pub fn Screen.bold(s: Screen, text: str) -> str { s.wrap("1", text) }
+
+pub fn Screen.faint(s: Screen, text: str) -> str { s.wrap("2", text) }
+
+pub fn Screen.red(s: Screen, text: str) -> str { s.wrap("31", text) }
+
+pub fn Screen.green(s: Screen, text: str) -> str { s.wrap("32", text) }
+
+pub fn Screen.yellow(s: Screen, text: str) -> str { s.wrap("33", text) }
+
+priv fn Screen.wrap(s: Screen, code: str, text: str) -> str {
+    if s.palette is .Plain || text.is_empty() { text.clone() } else { "\x1b[${code}m$text\x1b[0m" }
+}
+
+pub fn Screen.tint(s: Screen, color: u32, text: str) -> str {
+    let brightest = std.num.max((color >> 16) & 255, std.num.max((color >> 8) & 255, color & 255))
+    let red = lifted((color >> 16) & 255, brightest)
+    let green = lifted((color >> 8) & 255, brightest)
+    let blue = lifted(color & 255, brightest)
+    match s.palette {
+        .Plain => text.clone()
+        .Full => s.wrap("38;2;$red;$green;$blue", text)
+        .Basic => s.wrap("38;5;${16 + 36 * cube_step(red) + 6 * cube_step(green) + cube_step(blue)}", text)
+    }
+}
+
+priv const DIMMEST: u32 = 112
+
+priv fn lifted(level: u32, brightest: u32) -> u32 {
+    if brightest == 0 { DIMMEST } else if brightest < DIMMEST { level * DIMMEST / brightest } else { level }
+}
+
+// The 256-colour cube: https://en.wikipedia.org/wiki/ANSI_escape_code#8-bit
+priv fn cube_step(level: u32) -> u32 { if level < 48 { 0 } else if level < 115 { 1 } else { (level - 35) / 40 } }
+
+pub fn grouped(n: u64) -> str {
+    let digits: str = "$n"
+    let out: str = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+pub fn counted(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "${grouped(n)} $many" } }
+
+pub fn pad_left(text: str, width: u64) -> str {
+    let taken = text.str_width()
+    if taken >= width { text.clone() } else { "${" ".repeat(width - taken)}$text" }
+}
+
+pub fn pad_right(text: str, width: u64) -> str {
+    let taken = text.str_width()
+    if taken >= width { text.clone() } else { "$text${" ".repeat(width - taken)}" }
+}
+
+pub fn clean(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        let is_hidden = c < 32 || (c >= 127 && c < 160) || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x2069) || c == 0xFEFF
+        if is_hidden { out.push("?") } else { out.push_scalar(c) }
+    }
+    out
+}
+
+pub fn keep_end(text: str, width: u64) -> str {
+    if text.str_width() <= width { return text.clone() }
+    let from: u64 = 0
+    while from < text.len() && std.text.str_width_range(text, from, text.len()) + 1 > width {
+        from += 1
+        while from < text.len() && !text.is_char_boundary(from) { from += 1 }
+    }
+    "…${text[from..]}"
+}
+
+test "numbers are grouped and paths keep their end" {
+    assert grouped(7) == "7"
+    assert grouped(1234567) == "1,234,567"
+    assert keep_end("src/terminal/a.zig", 10) == "…nal/a.zig"
+    assert keep_end("源代码/实现.rs", 9).str_width() <= 9
+    assert keep_end("a.rs", 10) == "a.rs"
+}
+
+test "hidden characters cannot reach the terminal" {
+    assert clean("a\x1b[31mb\u{202E}c") == "a?[31mb?c"
+}
+
+test "colours follow what the terminal can show" {
+    assert Screen {}.tint(0xDEA584, "x") == "x"
+    assert Screen { palette: .Full }.tint(0xDEA584, "x") == "\x1b[38;2;222;165;132mx\x1b[0m"
+    assert Screen { palette: .Basic }.tint(0xFF0000, "x") == "\x1b[38;5;196mx\x1b[0m"
+    assert Screen { palette: .Full }.tint(0x292929, "x") == "\x1b[38;2;112;112;112mx\x1b[0m"
+}
