@@ -22,7 +22,7 @@ priv const LOG_LIMIT_MS: u64 = 1_500
 
 pub fn now() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }
 
-pub fn local_facts(folder: str, env: Vec<str>) -> Option<Facts> needs { std.sys.Process, std.sys.Clock, Stop } {
+pub fn local_facts(folder: str, env: Vec<str>) -> Option<Facts> needs { std.sys.Process, std.sys.Clock } {
     let args: Vec<str> = ["-C", folder.clone(), "-c", "log.showSignature=false", "log", "--format=%ct%x09%cs%x09%aN", "HEAD"]
     let log = run_briefly(Program { name: "git", args, env: .Some(env.clone()) }, LOG_LIMIT_MS)?
     read_log(log, now())

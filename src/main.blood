@@ -115,8 +115,7 @@ priv fn run(c: Cli, screen: Screen) -> str needs { std.sys.Fs, std.sys.Env, std.
 }
 
 priv fn ask_folder(path: str, env: Vec<str>, is_wanted: bool) -> Option<Facts> needs { std.sys.Process, std.sys.Clock } {
-    if !is_wanted { return .None }
-    provide { Stop.Never } { local_facts(path, env) }
+    if is_wanted { local_facts(path, env) } else { .None }
 }
 
 priv fn show_now(c: Cli, screen: Screen, h: Heading, reports: Vec<FileReport>, facts: Option<Facts>) -> str needs { std.sys.Clock } {

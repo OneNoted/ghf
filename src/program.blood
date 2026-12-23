@@ -86,12 +86,18 @@ pub fn run_program(p: Program) -> Finished needs { std.sys.Process, Stop } fails
     finish(move child, exit, move output)
 }
 
-pub fn run_briefly(p: Program, limit_ms: u64) -> Option<str> needs { std.sys.Process, std.sys.Clock, Stop } {
+pub fn run_briefly(p: Program, limit_ms: u64) -> Option<str> needs { std.sys.Process, std.sys.Clock } {
     let timer = std.time.Timer.start()
     let child = launch(p) ?? return .None
     let output = std.bytes.Bytes.new()
     let is_done = false
-    while !is_done && timer.elapsed_ms() < limit_ms { is_done = (read_some(mut child, mut output) ?? 0) == 0 }
+    while !is_done && timer.elapsed_ms() < limit_ms {
+        let got = try child.read_stdout_within(mut output, STOP_CHECK_NS)
+        match got {
+            .Ok(count) => { is_done = count == 0 }
+            .Err(e) => if !(e.kind is .TimedOut) { break }
+        }
+    }
     std.sys.IoChild.abort(move child)
     if is_done { .Some(std.text.from_utf8_lossy(output)) } else { .None }
 }
@@ -149,6 +155,15 @@ test "a program stops when ghf is told to" {
 priv layer Stop.Soon: Stop needs { std.sys.Clock } {
     let timer: std.time.Timer = std.time.Timer.start()
     fn asked() -> Option<std.sys.Signal> { if timer.elapsed_ms() > 300 { .Some(.Int) } else { .None } }
+}
+
+test "a program with a time limit is not waited for" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let timer = std.time.Timer.start()
+        assert run_briefly(Program { name: "sh", args: ["-c", "echo a; exec sleep 30"] }, 300) is .None
+        assert timer.elapsed_ms() < 5_000
+        assert run_briefly(Program { name: "echo", args: ["a"] }, 5_000) is .Some(text) && text == "a\n"
+    }
 }
 
 test "what a program leaves running is not waited for" {
