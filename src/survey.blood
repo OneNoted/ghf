@@ -58,14 +58,14 @@ pub fn FileReport.read(languages: Languages, attributes: Attributes, path: str, 
 }
 
 pub fn Survey.of(files: Vec<FileReport>) -> Survey {
-    let checking = checking_helpers(files)
+    let helpers = Helpers.of(files)
     let survey = Survey { tests: 0, useless: [] }
     for file in files {
         let seen: Map<(u64, u64), u64> = Map.new()
         for routine in file.routines {
             if !(routine.role is .Test | .Skipped) { continue }
             survey.tests += 1
-            let reason = judge(routine, checking, mut seen) ?? continue
+            let reason = judge(routine, helpers, mut seen) ?? continue
             survey.useless.push(UselessTest {
                 path: file.path.clone(),
                 line: routine.first_line + 1,
@@ -78,12 +78,12 @@ pub fn Survey.of(files: Vec<FileReport>) -> Survey {
     survey
 }
 
-priv fn judge(routine: Routine, checking: Set<str>, mut seen: Map<(u64, u64), u64>) -> Option<Reason> {
+priv fn judge(routine: Routine, helpers: Helpers, mut seen: Map<(u64, u64), u64>) -> Option<Reason> {
     if routine.role is .Skipped { return .Some(.NeverRuns) }
     match routine.body {
         .Empty => return .Some(.Empty)
-        .AlwaysPasses { calls } => if !reaches(calls, checking) { return .Some(.AlwaysPasses) }
-        .Unchecked { calls } => if !reaches(calls, checking) { return .Some(.AssertsNothing) }
+        .AlwaysPasses => return .Some(.AlwaysPasses)
+        .Unchecked { .. } => if !helpers.may_check(routine.body) { return .Some(.AssertsNothing) }
         .Checks => {}
     }
     let print = routine.fingerprint?
@@ -93,29 +93,36 @@ priv fn judge(routine: Routine, checking: Set<str>, mut seen: Map<(u64, u64), u6
     .None
 }
 
-priv fn reaches(calls: Vec<str>, checking: Set<str>) -> bool { calls.any { name => checking.contains_str(name) } }
+priv struct Helpers {
+    known: Set<str>
+    checking: Set<str>
+}
 
-priv fn checking_helpers(files: Vec<FileReport>) -> Set<str> {
-    let checking: Set<str> = Set.new()
+priv fn Helpers.of(files: Vec<FileReport>) -> Helpers {
+    let helpers = Helpers { known: Set.new(), checking: Set.new() }
     for file in files {
         for routine in file.routines {
-            if routine.role is .Helper && routine.body is .Checks { let _ = checking.insert(routine.name.clone()) }
+            if !(routine.role is .Support) { let _ = helpers.known.insert(routine.name.clone()) }
         }
     }
-    let known: u64 = 0
-    while known < checking.len() {
-        known = checking.len()
+    let found = true
+    while found {
+        found = false
         for file in files {
             for routine in file.routines {
-                if !(routine.role is .Helper) || checking.contains_str(routine.name) { continue }
-                let checks = match routine.body {
-                    .Unchecked { calls } => reaches(calls, checking)
-                    .AlwaysPasses { calls } => reaches(calls, checking)
-                    .Empty | .Checks => false
-                }
-                if checks { let _ = checking.insert(routine.name.clone()) }
+                if routine.role is .Support || helpers.checking.contains_str(routine.name) || !helpers.may_check(routine.body) { continue }
+                let _ = helpers.checking.insert(routine.name.clone())
+                found = true
             }
         }
     }
-    checking
+    helpers
+}
+
+priv fn Helpers.may_check(h: Helpers, body: Body) -> bool {
+    match body {
+        .Checks => true
+        .Unchecked { calls, bare_calls } => calls.any({ name => h.checking.contains_str(name) }) || bare_calls.any({ name => !h.known.contains_str(name) })
+        .Empty | .AlwaysPasses => false
+    }
 }

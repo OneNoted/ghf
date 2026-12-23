@@ -87,6 +87,12 @@ test "PHP strings and text blocks span lines" {
     assert count_lines("a.php", "<p>Don't</p>\n\n<?php // yes\n$$a = 1; ?>\n<p>it's</p>\n<?php\n// yes\n") == (5, 1, 1)
 }
 
+test "text blocks may hold their own quotes" {
+    assert count_lines("A.java", "String a = \"\"\"\n  \\\"\"\"\\\" /*\n  \"\"\";\n// yes\n") == (3, 1, 0)
+    assert count_lines("a.cs", "var a = $$\"\"\"\n{(b ? @\"\"\"c\"\"\" : \"\")} /*\n\"\"\";\n// yes\n") == (3, 1, 0)
+    assert count_lines("a.kt", "val a = \"\"\"b\\\"\"\"\n// yes\n") == (1, 1, 0)
+}
+
 test "Elixir sigils keep what they hold" {
     assert count_lines("a.ex", "a = ~S|don't # no|\nb = ~r/\"/\nc = ~s(# no)\n# yes\n") == (3, 1, 0)
 }

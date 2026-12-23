@@ -7,6 +7,8 @@ pub struct Code {
 }
 
 pub const HEADER_TOKENS: u64 = 400
+priv const TYPE_TOKENS: u64 = 64
+priv const DECLARATION_WORDS: str = "public private internal protected fileprivate open override suspend inline infix operator tailrec external final abstract actual expect static class mutating nonisolated pub priv"
 
 pub fn Code.new(text: [u8], move tokens: Vec<Token>) -> Code {
     let partners = match_brackets(text, tokens)
@@ -30,6 +32,8 @@ priv fn match_brackets(text: [u8], tokens: [Token]) -> Vec<u64> {
     for start in open { partners[start] = tokens.len() - 1 }
     partners
 }
+
+pub fn Code.partner(code: Code, i: u64) -> u64 { if i < code.partners.len() { code.partners[i] } else { i } }
 
 pub fn Code.starts_line(code: Code, i: u64) -> bool {
     if i == 0 || i >= code.tokens.len() { return true }
@@ -64,9 +68,9 @@ pub fn Code.has_marker(code: Code, from: u64, to: u64, words: str, before: [u8])
     false
 }
 
-pub fn Code.item_start(code: Code, at: u64) -> u64 {
+pub fn Code.item_start(code: Code, at: u64, floor: u64) -> u64 {
     let i = at
-    while i > 0 && at - i < HEADER_TOKENS {
+    while i > floor && at - i < HEADER_TOKENS {
         if code.is_at(i - 1, "}") || code.is_at(i - 1, ";") || code.is_at(i - 1, "{") { return i }
         i = std.num.min(i - 1, code.partners[i - 1])
     }
@@ -86,6 +90,45 @@ pub fn Code.block_from(code: Code, from: u64) -> Option<u64> {
             return .None
         }
         i += 1
+    }
+    .None
+}
+
+pub fn Code.declaration_start(code: Code, keyword: u64) -> u64 {
+    let start = keyword
+    while start > 0 {
+        let name = start - 1
+        if code.is_any(name, DECLARATION_WORDS) && !code.follows(name, "@") {
+            start = name
+            continue
+        }
+        if code.is_at(name, ")") && code.partners[name] > 0 { name = code.partners[name] - 1 }
+        while name > 1 && (code.follows(name, ".") || code.follows(name, ":")) { name -= 2 }
+        if !code.is_kind(name, .Word) || !code.follows(name, "@") { return start }
+        start = name - 1
+    }
+    start
+}
+
+pub fn Code.arguments_of(code: Code, name: u64) -> Option<u64> {
+    let i = name + 1
+    if code.is_at(i, ":") && code.is_at(i + 1, ":") && code.is_at(i + 2, "<") { i += 2 }
+    if code.is_at(i, "[") { i = code.partners[i] + 1 }
+    if code.is_at(i, "<") { i = code.type_arguments_end(i)? }
+    if code.is_at(i, "(") { .Some(i) } else { .None }
+}
+
+pub fn Code.type_arguments_end(code: Code, open: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let i = open
+    while i < std.num.min(code.tokens.len(), open + TYPE_TOKENS) {
+        if code.is_at(i, "<") { depth += 1 }
+        if code.is_at(i, ">") && !code.follows(i, "=") && !code.follows(i, "-") {
+            depth -= 1
+            if depth == 0 { return .Some(i + 1) }
+        }
+        if code.is_kind(i, .Mark) && is_one_of(code.word_at(i)[0], b";)]}") { return .None }
+        i = std.num.max(i, code.partners[i]) + 1
     }
     .None
 }
@@ -110,11 +153,16 @@ pub fn Code.expression_end(code: Code, from: u64) -> u64 {
     let i = from
     while i < code.tokens.len() {
         if code.is_kind(i, .Mark) && is_one_of(code.word_at(i)[0], b";,)]}") { return i }
-        if i > from && code.starts_line(i) && !code.is_kind(i, .Mark) && !code.is_kind(i - 1, .Mark) { return i }
-        if i > from && code.starts_line(i) && code.is_kind(i, .Word) && code.is_at(i - 1, ")") { return i }
+        if i > from && code.starts_line(i) && !code.continues(i) { return i }
         i = std.num.max(i, code.partners[i]) + 1
     }
     i
+}
+
+priv fn Code.continues(code: Code, i: u64) -> bool {
+    if code.is_kind(i, .Mark) { return !code.is_at(i, "@") }
+    if code.is_any(i, "else catch finally as is in instanceof") { return true }
+    code.is_kind(i - 1, .Mark) && is_one_of(code.word_at(i - 1)[0], b"=+-*/%&|<>?:,.")
 }
 
 pub fn Code.indented_end(code: Code, from: u64, column: u32) -> u64 {

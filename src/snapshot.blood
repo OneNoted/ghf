@@ -1,6 +1,9 @@
 namespace ghf
 
-pub struct Error { pub message: str }
+pub struct Error {
+    pub message: str
+    pub signal: Option<std.sys.Signal> = .None
+}
 
 pub struct SourceFile {
     pub path: str
@@ -9,6 +12,30 @@ pub struct SourceFile {
 
 pub struct Snapshot {
     pub files: Vec<SourceFile> = []
+    pub within: str = ""
+    priv attributes: Attributes = Attributes {}
+}
+
+pub fn Snapshot.focus(mut s: Snapshot, folder: str) {
+    let rules = [i for i in 0..s.files.len() if file_name(s.files[i].path) == ".gitattributes"]
+    rules.sort_by { a, b => s.files[a].path.len().cmp(s.files[b].path.len()) }
+    for i in rules { s.attributes.add(folder_of(s.files[i].path), std.text.from_utf8_lossy(s.files[i].bytes)) }
+    if folder.is_empty() { return }
+    s.within = folder.clone()
+    s.files.retain { file => file.path.starts_with(folder) }
+    for file in mut s.files { file.path = file.path[folder.len()..].clone() }
+}
+
+priv fn folder_of(path: str) -> str { path[..path.len() - file_name(path).len()].clone() }
+
+pub fn attribute_files_above(folder: str) -> Vec<str> {
+    let files: Vec<str> = [".gitattributes"]
+    let from: u64 = 0
+    while (try folder.find_from("/", from)) is .Ok(slash) {
+        if slash + 1 < folder.len() { files.push("${folder[..slash + 1]}.gitattributes") }
+        from = slash + 1
+    }
+    files
 }
 
 pub const MAX_FILE_BYTES: u64 = 67_108_864
@@ -65,9 +92,10 @@ pub fn Unpacker.new() -> Unpacker {
 }
 
 pub fn Unpacker.push(mut u: Unpacker, languages: Languages, chunk: [u8]) fails { Error } {
-    if chunk.is_empty() || u.progress is .Ended { return }
+    if chunk.is_empty() { return }
     if u.packing is .Unknown { u.packing = if chunk[0] == 0x1f { .Gzip } else { .Plain } }
     if !(u.packing is .Gzip) {
+        if u.progress is .Ended { return }
         u.reader.push(chunk)
         u.take_entries(languages)?
         return
@@ -78,11 +106,16 @@ pub fn Unpacker.push(mut u: Unpacker, languages: Languages, chunk: [u8]) fails {
         let (_, made) = u.decoder.push_bounded(input, UNPACK_STEP, mut u.plain) catch {
             e => fail Error { message: "the archive is damaged ($e)" }
         }
-        u.reader.push(u.plain)
-        u.take_entries(languages)?
-        if made < UNPACK_STEP || u.progress is .Ended { break }
+        u.take_plain(languages)?
+        if made < UNPACK_STEP { break }
         input = chunk[0..0]
     }
+}
+
+priv fn Unpacker.take_plain(mut u: Unpacker, languages: Languages) fails { Error } {
+    if u.progress is .Ended { return }
+    u.reader.push(u.plain)
+    u.take_entries(languages)?
 }
 
 priv fn Unpacker.take_entries(mut u: Unpacker, languages: Languages) fails { Error } {
@@ -120,19 +153,20 @@ priv fn Unpacker.take_entries(mut u: Unpacker, languages: Languages) fails { Err
 }
 
 pub fn Unpacker.finish(move u: Unpacker, languages: Languages) -> Snapshot fails { Error } {
-    while u.packing is .Gzip && u.progress is .Reading {
+    while u.packing is .Gzip {
         u.plain.clear()
         let made = u.decoder.finish_bounded(UNPACK_STEP, mut u.plain) catch { _ => fail Error { message: "the archive is incomplete" } }
-        u.reader.push(u.plain)
-        u.take_entries(languages)?
+        u.take_plain(languages)?
         if made < UNPACK_STEP { break }
     }
+    if u.packing is .Gzip && !u.decoder.is_finished() { fail Error { message: "the archive is incomplete" } }
     if u.progress is .Reading {
         u.reader.finish()
         if !((try u.reader.next()) is .Ok(.End)) { fail Error { message: "the archive is incomplete" } }
     }
     let snapshot = move u.snapshot
     if u.root is .Shared(prefix) {
+        if says_what_files_are(std.path.parent("${prefix}x") ?? "") { return snapshot }
         for file in mut snapshot.files {
             if file.path.starts_with(prefix) { file.path = file.path[prefix.len()..].clone() }
         }
@@ -153,7 +187,21 @@ pub fn read_archive(languages: Languages, path: str) -> Snapshot needs { std.sys
         unpacker.push(languages, bytes[from..to])?
         from = to
     }
-    unpacker.finish(languages)?
+    let snapshot = unpacker.finish(languages)?
+    snapshot.focus("")
+    snapshot
+}
+
+priv fn repository_folder(path: str) -> Option<(str, str)> needs { std.sys.Fs } {
+    let folder = std.path.resolve(path) ?? return .None
+    let root = folder.clone()
+    while !(std.sys.Fs.exists(std.path.join(root, ".git")) ?? false) {
+        let above = std.path.parent(root) ?? return .None
+        if above == root { return .None }
+        root = above
+    }
+    let within = std.path.relative(root, folder)
+    .Some((root, if within == "." || within.is_empty() { "" } else { "$within/" }))
 }
 
 priv fn read_source(path: str, name: str) -> Option<SourceFile> needs { std.sys.Fs } {
@@ -172,22 +220,31 @@ pub fn read_folder(languages: Languages, path: str) -> Snapshot needs { std.sys.
         let (from, name) = each
         read_source(from, name)
     }
+    let (root, within) = repository_folder(path) ?? (path.clone(), "")
     let snapshot = Snapshot {}
     for each in move read {
-        if move each is .Some(file) { snapshot.files.push(move file) }
+        if move each is .Some(file) {
+            file.path = "$within${file.path}"
+            snapshot.files.push(move file)
+        }
     }
+    if !within.is_empty() {
+        for name in attribute_files_above(within) {
+            if read_source(std.path.join(root, name), name) is .Some(file) { snapshot.files.push(SourceFile { path: name.clone(), bytes: file.bytes.clone() }) }
+        }
+    }
+    snapshot.focus(within)
     snapshot
 }
 
 pub fn Snapshot.read_all(s: Snapshot, languages: Languages) -> Vec<FileReport> needs { std.tasks.Tasks } {
-    let attributes = Attributes {}
-    for file in s.files {
-        if file.path == ".gitattributes" { attributes = Attributes.parse(std.text.from_utf8_lossy(file.bytes)) }
-    }
-    let found = std.tasks.par_map_dynamic(s.files, 8) { file => FileReport.read(languages, attributes, file.path, file.bytes) }
+    let found = std.tasks.par_map_dynamic(s.files, 8) { file => FileReport.read(languages, s.attributes, "${s.within}${file.path}", file.bytes) }
     let reports: Vec<FileReport> = Vec.with_capacity(found.len())
     for each in move found {
-        if move each is .Some(report) { reports.push(move report) }
+        if move each is .Some(report) {
+            report.path = report.path[s.within.len()..].clone()
+            reports.push(move report)
+        }
     }
     reports.sort_by { a, b => a.path.cmp(b.path) }
     reports
@@ -247,9 +304,31 @@ test "UTF-16 text is stored as UTF-8" {
     assert unpack_in_pieces(packed, 512) == "a.txt=上\nx"
 }
 
+test "a folder that says what its files are keeps its name" {
+    let packed: Vec<u8> = []
+    let writer = tar.Writer.with_options(tar.Options.raw())
+    writer.write_entry(tar.Header.file("tests/a.py", 2), b"a\n", mut packed)?
+    writer.finish(mut packed)?
+    assert unpack_in_pieces(packed, 512) == "tests/a.py=a\n"
+}
+
+test "a subfolder keeps the rules and the meaning of the folders above it" {
+    let snapshot = Snapshot {}
+    for each in [("tests/b/a.py", "x = 1\n"), ("tests/.gitattributes", "c.py linguist-generated\n"), ("tests/b/c.py", "x = 1\n"), ("d.py", "x = 1\n")] {
+        let (path, text) = each
+        snapshot.files.push(SourceFile { path: path.clone(), bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(text)) })
+    }
+    snapshot.focus("tests/b/")
+    let reports = provide { std.tasks.PoolTasks } { snapshot.read_all(Languages.new()) }
+    assert [r.path.clone() for r in reports] == ["a.py", "c.py"]
+    assert [r.place for r in reports] == [Place.Tests, .Vendored]
+    assert attribute_files_above("a/b/") == [".gitattributes", "a/.gitattributes"]
+}
+
 test "a cut-off archive is refused" {
     let plain = sample_archive()?
     assert unpack_in_pieces(plain[..700], 512) == "the archive is incomplete"
     let packed = std.compress.gzip.compress(plain)
     assert unpack_in_pieces(packed[..packed.len() / 2], 512) == "the archive is incomplete"
+    assert unpack_in_pieces(packed[..packed.len() - 8], 512) == "the archive is incomplete"
 }

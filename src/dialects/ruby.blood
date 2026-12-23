@@ -1,0 +1,47 @@
+namespace ghf
+
+priv fn find_by_end(code: Code, dialect: Dialect, spot: Spot) -> Option<Found> {
+    let i = spot.i
+    if !code.starts_line(i) { return .None }
+    let is_def = code.is_any(i, "def defp") && code.is_kind(i + 1, .Word)
+    let words: str = if dialect is .Elixir { "test property" } else { "test it xit specify should scenario example" }
+    let name = if code.is_at(i + 1, "(") { i + 2 } else { i + 1 }
+    let is_case = spot.in_tests && code.is_any(i, words) && code.is_kind(name, .Text)
+    if !is_def && !is_case { return .None }
+    let brace = if name == i + 2 { code.partners[i + 1] + 1 } else { name + 1 }
+    if is_case && code.is_at(brace, "{") {
+        let role: Role = if code.is_at(i, "xit") { .Skipped } else { .Test }
+        return .Some(Found { role, start: i, name, from: brace + 1, to: code.partners[brace], end: code.partners[brace] })
+    }
+    let column = code.tokens[i].column
+    let end = code.indented_end(i + 1, column)
+    while code.is_any(end, "ensure rescue else after catch") { end = code.indented_end(end + 1, column) }
+    if !code.is_at(end, "end") { return .None }
+    let from = i + 2
+    if is_case || dialect is .Elixir {
+        while from < end && !code.is_at(from, "do") { from += 1 }
+        if from == end { return .None }
+        from += 1
+    } else if code.is_at(from, "(") {
+        from = code.partners[from] + 1
+    }
+    let is_test = is_case || (dialect is .Ruby && spot.in_tests && matches_at(code.word_at(i + 1), 0, b"test_") && !takes_values(code, i + 2))
+    let found = Found { role: if is_test { .Test } else { .Helper }, start: i, name: if is_case { name } else { i + 1 }, from, to: end, end }
+    let is_tagged = i >= 4 && code.is_at(i - 4, "@") && code.is_at(i - 1, "skip")
+    if is_test && (code.is_at(i, "xit") || always_skips(code, from) || is_tagged) { found.role = .Skipped }
+    .Some(found)
+}
+
+priv fn always_skips(code: Code, i: u64) -> bool {
+    if !code.is_at(i, "skip") || code.is_at(i + 1, "?") { return false }
+    let k = i + 1
+    while k < code.tokens.len() && code.tokens[k].line == code.tokens[i].line {
+        if code.is_any(k, "if unless") { return false }
+        k += 1
+    }
+    true
+}
+
+priv fn takes_values(code: Code, i: u64) -> bool {
+    if code.is_at(i, "(") { code.partners[i] > i + 1 } else { !code.starts_line(i) && code.is_kind(i, .Word) }
+}

@@ -1,0 +1,60 @@
+namespace ghf
+
+priv fn find_script(code: Code, i: u64) -> Option<Found> {
+    if find_script_function(code, i) is .Some(found) { return .Some(found) }
+    if !code.is_any(i, "it test xit xtest specify") || code.follows(i, ".") { return .None }
+    let role: Role = if code.is_any(i, "xit xtest") { .Skipped } else { .Test }
+    let checks = false
+    let open = i + 1
+    while code.is_at(open, ".") {
+        if !code.is_any(open + 1, "only skip todo concurrent sequential serial each for skipIf runIf fails failing") { return .None }
+        if code.is_any(open + 1, "skip todo") { role = .Skipped }
+        if code.is_any(open + 1, "fails failing") { checks = true }
+        let takes_table = code.is_any(open + 1, "each for skipIf runIf")
+        open += 2
+        if takes_table && code.is_at(open, "(") { open = code.partners[open] + 1 }
+        if takes_table && code.is_kind(open, .Text) { open += 1 }
+    }
+    if !code.is_at(open, "(") || !code.is_kind(open + 1, .Text) { return .None }
+    let close = code.partners[open]
+    for k in open + 2..close {
+        let opens_body = code.is_at(k, "{") && (code.is_at(k - 1, ")") || code.is_at(k - 1, ">"))
+        if opens_body { return .Some(Found { role, start: i, name: open + 1, from: k + 1, to: code.partners[k], end: close, checks }) }
+        let is_arrow = code.is_at(k, ">") && code.is_at(k - 1, "=") && !code.is_at(k + 1, "{")
+        let is_function = code.is_at(k, "function") && code.is_at(k + 1, "(")
+        if is_arrow { return .Some(Found { role, start: i, name: open + 1, from: k + 1, to: close, end: close, checks }) }
+        if is_function && !code.is_at(code.partners[k + 1] + 1, "{") {
+            return .Some(Found { role, start: i, name: open + 1, from: code.partners[k + 1] + 1, to: close - 1, end: close, checks })
+        }
+    }
+    if role is .Skipped { .Some(Found { role, start: i, name: open + 1, from: close, to: close, end: close }) } else { .None }
+}
+
+priv fn find_script_function(code: Code, i: u64) -> Option<Found> {
+    if !code.is_kind(i, .Word) || code.is_any(i, "if for while switch catch with function async return") { return .None }
+    let next = i + 1
+    if code.is_at(next, "(") {
+        let open = code.partners[next] + 1
+        if code.is_at(open, ":") { open = code.on_line_until(open, b"{") }
+        return if code.is_at(open, "{") { .Some(braced(code, .Helper, i, open)) } else { .None }
+    }
+    let is_declared = i > 0 && code.is_any(i - 1, "const let var")
+    if is_declared && code.is_at(next, ":") { next = code.on_line_until(next, b"=") }
+    if !code.is_at(next, "=") && !code.is_at(next, ":") { return .None }
+    let value = if code.is_at(next + 1, "async") { next + 2 } else { next + 1 }
+    if code.is_at(value, "function") { return .Some(braced(code, .Helper, i, code.block_from(value + 1)?)) }
+    let arrow = if code.is_at(value, "(") { code.partners[value] + 1 } else { value + 1 }
+    if code.is_at(arrow, ":") { arrow = code.on_line_until(arrow, b"=") }
+    if !code.is_at(arrow, "=") || !code.is_at(arrow + 1, ">") { return .None }
+    let body = arrow + 2
+    if code.is_at(body, "{") { return .Some(braced(code, .Helper, i, body)) }
+    let end = code.expression_end(body)
+    .Some(Found { role: .Helper, start: i, name: i, from: body, to: end, end })
+}
+
+priv fn skips_group(code: Code, dialect: Dialect, i: u64) -> Option<u64> {
+    if !(dialect is .Script | .Lua) { return .None }
+    let open = if code.is_any(i, "xdescribe xcontext") { i + 1 } else { i + 3 }
+    let skips = open == i + 1 || (code.is_any(i, "describe suite context") && code.is_any(i + 2, "skip todo"))
+    if skips && code.is_at(open, "(") { .Some(code.partners[open]) } else { .None }
+}

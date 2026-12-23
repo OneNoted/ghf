@@ -1,0 +1,16 @@
+namespace ghf
+
+priv fn find_go(code: Code, spot: Spot) -> Option<Found> {
+    let i = spot.i
+    if !code.is_at(i, "func") { return .None }
+    let name = if code.is_at(i + 1, "(") { code.partners[i + 1] + 1 } else { i + 1 }
+    if !code.is_kind(name, .Word) { return .None }
+    let open = code.block_from(name + 1)?
+    let word = code.word_at(name)
+    let is_test = spot.in_tests && ["Test", "Fuzz"].any({ prefix: str =>
+        matches_at(word, 0, prefix) && (word.len() == prefix.len() || !std.text.is_ascii_lower(word[prefix.len()]))
+    }) && !code.is_at(name, "TestMain")
+    let found = braced(code, if is_test { .Test } else { .Helper }, name, open)
+    if is_test && code.is_at(open + 2, ".") && code.is_any(open + 3, "Skip Skipf SkipNow") { found.role = .Skipped }
+    .Some(found)
+}

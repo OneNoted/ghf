@@ -11,7 +11,7 @@ priv struct History {
 }
 
 priv fn git_env(credential: Option<Credential>) -> Vec<str> needs { std.sys.Env } {
-    let env: Vec<str> = ["GIT_TERMINAL_PROMPT=0"]
+    let env: Vec<str> = ["GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "GIT_LITERAL_PATHSPECS=1"]
     for entry in std.sys.Env.vars_bytes() {
         let key = entry.key.to_str() ?? continue
         let value = entry.value.to_str() ?? continue
@@ -24,11 +24,11 @@ priv fn git_env(credential: Option<Credential>) -> Vec<str> needs { std.sys.Env 
     env
 }
 
-priv fn run_git(env: Vec<str>, args: Vec<str>) -> Finished needs { std.sys.Process } fails { Error } {
+priv fn run_git(env: Vec<str>, args: Vec<str>) -> Finished needs { std.sys.Process, Stop } fails { Error } {
     run_program(Program { name: "git", args: args.clone(), env: .Some(env.clone()) })?
 }
 
-priv fn History.open(env: Vec<str>, object_format: str) -> History needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Error } {
+priv fn History.open(env: Vec<str>, object_format: str) -> History needs { std.sys.Env, std.sys.Fs, std.sys.Process, Stop, std.os.Libc } fails { Error } {
     let folder = std.os.temp_dir(std.sys.temp_dir(), "ghf") catch { _ => fail Error { message: "could not make a temporary folder" } }
     let history = History { folder, env: env.clone() }
     errdefer history.remove()
@@ -50,7 +50,7 @@ priv fn History.write(h: History, folder: str, file: str, text: str) needs { std
 
 priv fn History.remove(h: History) needs { std.os.Libc } { std.os.remove_all(h.folder) ?? () }
 
-priv fn History.fetch(h: History, repo: Repo, commits: Vec<str>, credential: Option<Credential>) needs { std.sys.Env, std.sys.Process } fails { Error } {
+priv fn History.fetch(h: History, repo: Repo, commits: Vec<str>, credential: Option<Credential>) needs { std.sys.Env, std.sys.Process, Stop } fails { Error } {
     let args: Vec<str> = ["-C", h.folder.clone(), "-c", "credential.helper=", "fetch", "--quiet", "--depth=1", "--no-tags", "https://github.com/${repo.full_name()}"]
     args.append_cloned(commits)
     if run_git(h.env, args)?.is_ok { return }
@@ -58,18 +58,33 @@ priv fn History.fetch(h: History, repo: Repo, commits: Vec<str>, credential: Opt
     if !finished.is_ok { fail Error { message: "could not download ${repo.full_name()}: ${finished.complaint}" } }
 }
 
-priv fn History.borrow(h: History, folder: str) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+priv fn History.borrow(h: History, folder: str) needs { std.sys.Fs, std.sys.Process, Stop } fails { Error } {
     let objects = local_git(h.env, folder, ["rev-parse", "--path-format=absolute", "--git-path", "objects"])?
     h.write("objects/info", "alternates", "$objects\n")?
 }
 
-priv fn History.read(h: History, languages: Languages, commit: str, subfolder: str) -> Snapshot needs { std.sys.Process } fails { Error } {
-    let tree = if subfolder.is_empty() { commit.clone() } else { "$commit:$subfolder" }
-    let args: Vec<str> = ["-C", h.folder.clone(), "archive", "--format=tar", "--prefix=ghf/", tree]
-    unpack_program(languages, Program { name: "git", args, env: .Some(h.env.clone()) })?
+priv fn History.read(h: History, languages: Languages, commit: str, subfolder: str) -> Snapshot needs { std.sys.Process, Stop } fails { Error } {
+    let args: Vec<str> = ["-C", h.folder.clone(), "archive", "--format=tar", "--prefix=ghf/", commit.clone()]
+    if !subfolder.is_empty() {
+        let is_there = run_git(h.env, ["-C", h.folder.clone(), "rev-parse", "--verify", "--quiet", "--end-of-options", "$commit:$subfolder"])?.is_ok
+        if !is_there { return Snapshot { within: subfolder.clone() } }
+        let rules: Vec<str> = ["-C", h.folder.clone(), "ls-tree", "--name-only", commit.clone(), "--"]
+        rules.append_cloned(attribute_files_above(subfolder))
+        args.push(subfolder.clone())
+        for file in local_output(h.env, rules)?.lines() { args.push(file.clone()) }
+    }
+    let snapshot = unpack_program(languages, Program { name: "git", args, env: .Some(h.env.clone()) })?
+    snapshot.focus(subfolder)
+    snapshot
 }
 
-priv fn local_git(env: Vec<str>, folder: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Error } {
+priv fn local_output(env: Vec<str>, args: Vec<str>) -> str needs { std.sys.Process, Stop } fails { Error } {
+    let finished = run_git(env, args)?
+    if !finished.is_ok { fail Error { message: finished.complaint.clone() } }
+    std.text.from_utf8_lossy(finished.output).trim()
+}
+
+priv fn local_git(env: Vec<str>, folder: str, args: Vec<str>) -> str needs { std.sys.Process, Stop } fails { Error } {
     let all: Vec<str> = ["-C", folder.clone()]
     all.append_cloned(args)
     let finished = run_git(env, all)?
@@ -77,17 +92,17 @@ priv fn local_git(env: Vec<str>, folder: str, args: Vec<str>) -> str needs { std
     std.text.from_utf8_lossy(finished.output).trim()
 }
 
-priv fn find_local(env: Vec<str>, folder: str, name: str) -> Option<str> needs { std.sys.Process } fails { Error } {
+priv fn find_local(env: Vec<str>, folder: str, name: str) -> Option<str> needs { std.sys.Process, Stop } fails { Error } {
     let _ = local_git(env, folder, ["rev-parse", "--git-dir"])?
     let finished = run_git(env, ["-C", folder.clone(), "rev-parse", "--verify", "--quiet", "--end-of-options", "$name^{commit}"])?
     if finished.is_ok { .Some(std.text.from_utf8_lossy(finished.output).trim()) } else { .None }
 }
 
-priv fn resolve_local(env: Vec<str>, folder: str, name: str) -> str needs { std.sys.Process } fails { Error } {
+priv fn resolve_local(env: Vec<str>, folder: str, name: str) -> str needs { std.sys.Process, Stop } fails { Error } {
     find_local(env, folder, name)? ?? fail Error { message: "$folder has no commit, branch or tag called '${clean(name)}'" }
 }
 
-priv fn split_local(env: Vec<str>, folder: str, from: str, to: str) -> str needs { std.sys.Process } fails { Error } {
+priv fn split_local(env: Vec<str>, folder: str, from: str, to: str) -> str needs { std.sys.Process, Stop } fails { Error } {
     let start = resolve_local(env, folder, from)?
     let end = resolve_local(env, folder, to)?
     let finished = run_git(env, ["-C", folder.clone(), "merge-base", start, end])?
@@ -95,7 +110,7 @@ priv fn split_local(env: Vec<str>, folder: str, from: str, to: str) -> str needs
     std.text.from_utf8_lossy(finished.output).trim()
 }
 
-priv fn History.read_each(h: History, languages: Languages, ids: Vec<Option<str>>, subfolder: str) -> Vec<Commit> needs { std.sys.Process } fails { Error } {
+priv fn History.read_each(h: History, languages: Languages, ids: Vec<Option<str>>, subfolder: str) -> Vec<Commit> needs { std.sys.Process, Stop } fails { Error } {
     let commits: Vec<Commit> = []
     for id in ids {
         let snapshot = if id is .Some(commit) { h.read(languages, commit, subfolder)? } else { Snapshot {} }
@@ -104,7 +119,7 @@ priv fn History.read_each(h: History, languages: Languages, ids: Vec<Option<str>
     commits
 }
 
-pub fn read_github(languages: Languages, repo: Repo, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Error } {
+pub fn read_github(languages: Languages, repo: Repo, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, Stop, std.os.Libc } fails { Error } {
     let credential = Credential.find()
     let ids: Vec<Option<str>> = match view {
         .Now => [.Some(resolve_commit(repo, "HEAD", credential)?)]
@@ -126,7 +141,7 @@ pub fn read_github(languages: Languages, repo: Repo, view: View) -> Vec<Commit> 
     history.read_each(languages, ids, "")?
 }
 
-pub fn read_local(languages: Languages, folder: str, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Error } {
+pub fn read_local(languages: Languages, folder: str, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, Stop, std.os.Libc } fails { Error } {
     let env = git_env(.None)
     let ids: Vec<Option<str>> = match view {
         .Now => [.Some(resolve_local(env, folder, "HEAD")?)]

@@ -128,6 +128,18 @@ test "a useless test is new once, wherever its file goes" {
     assert ["${each.path}:${each.line}" for each in found] == ["tests/test_a.py:6"]
 }
 
+test "a useless test is new when there is one more of it" {
+    let old = read_files([("a.test.js", "it('a', () => {})\n")])
+    let new = read_files([("a.test.js", "it('a', () => {})\nit('a', () => {})\n")])
+    assert Change.between(old, new).useless.len() == 1
+}
+
+test "a useless test is not new because its file was renamed and edited" {
+    let old = read_files([("tests/test_a.py", "def test_c():\n    pass\n")])
+    let new = read_files([("tests/test_b.py", "x = 1\n\ndef test_c():\n    pass\n")])
+    assert Change.between(old, new).useless.is_empty()
+}
+
 test "tests in classes with braces on their own lines are told apart" {
     let first = "class A\n{\n    [Fact]\n    public void Same() {}\n}\n"
     let old = read_files([("A.Tests/ATests.cs", "${first}class B\n{\n    [Fact]\n    public void Same() { Assert.True(b()); }\n}\n")])

@@ -6,9 +6,9 @@ pub enum Role { Helper, Support, Test, Skipped }
 @derive(Eq, Show)
 pub enum Body {
     Empty
-    AlwaysPasses { calls: Vec<str> }
+    AlwaysPasses
     Checks
-    Unchecked { calls: Vec<str> }
+    Unchecked { calls: Vec<str>, bare_calls: Vec<str> }
 }
 
 pub struct Routine {
@@ -34,386 +34,93 @@ pub struct Found {
 }
 
 priv const COPY_TOKENS: u64 = 12
+@derive(Copy)
+priv struct Spot {
+    i: u64
+    scope: u64
+    floor: u64
+    in_tests: bool
+}
 
 pub fn outline(text: [u8], move source: Source, dialect: Dialect, path: str) -> Vec<Routine> {
     if dialect is .None { return [] }
     let code = Code.new(text, move source.tokens)
+    let spot = Spot { i: 0, scope: 0, floor: 0, in_tests: is_test_path(path) }
+    let scopes = Scopes {}
     let routines: Vec<Routine> = []
-    let scopes: Vec<u64> = []
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
+    let teardowns: Vec<Teardown> = []
     let skipped_until: u64 = 0
-    let by_indent = dialect is .Python | .Ruby | .Elixir
-    let in_tests = is_test_path(path)
-    let brackets: str = if dialect is .Python { "([{" } else { "([" }
-    let bracket_end: u64 = 0
-    let i: u64 = 0
-    while i < code.tokens.len() {
-        let starts_block = by_indent && i >= bracket_end && code.starts_line(i)
-        if by_indent {
-            if code.is_kind(i, .Mark) && is_one_of(code.word_at(i)[0], brackets) { bracket_end = std.num.max(bracket_end, code.partners[i] + 1) }
-            if starts_block {
-                while !scopes.is_empty() && code.tokens[scopes[scopes.len() - 1]].column >= code.tokens[i].column {
-                    scopes.truncate(scopes.len() - 1)
-                }
-                scopes.push(i)
-            }
-        } else {
-            while !scopes.is_empty() && code.partners[scopes[scopes.len() - 1]] < i { scopes.truncate(scopes.len() - 1) }
-        }
-        if skips_group(code, dialect, i) is .Some(end) { skipped_until = std.num.max(skipped_until, end) }
-        let depth = if starts_block { scopes.len() - 1 } else { scopes.len() }
-        let scope = if depth == 0 { code.tokens.len() } else { scopes[depth - 1] }
-        if find_routine(code, dialect, i, scope, in_tests) is .Some(found) {
-            if found.role is .Test && i < skipped_until { found.role = .Skipped }
-            routines.push(describe(code, dialect, scope, found))
+    while spot.i < code.tokens.len() {
+        spot.scope = scopes.enter(code, dialect, spot.i)
+        while !ends.is_empty() && ends[ends.len() - 1] < spot.i { spot.floor = std.num.max(spot.floor, (ends.pop() ?? 0) + 1) }
+        if skips_group(code, dialect, spot.i) is .Some(end) { skipped_until = std.num.max(skipped_until, end) }
+        if find_teardown(code, dialect, spot) is .Some(teardown) { teardowns.push(teardown.clone()) }
+        if find_routine(code, dialect, spot) is .Some(found) {
+            if found.role is .Test && spot.i < skipped_until { found.role = .Skipped }
+            routines.push(describe(code, dialect, spot.scope, found))
+            starts.push(spot.i)
+            ends.push(found.end)
             if found.role is .Test | .Skipped {
-                i = found.end + 1
+                spot.i = found.end + 1
                 continue
             }
         }
-        if !by_indent && code.partners[i] > i { scopes.push(i) }
-        i += 1
+        spot.i += 1
+    }
+    for teardown in teardowns {
+        for k in 0..routines.len() {
+            if starts[k] >= teardown.from && starts[k] < teardown.to { routines[k].body = std.mem.replace(mut routines[k].body, .Checks).then(teardown.body) }
+        }
     }
     routines
 }
+
+priv struct Scopes {
+    open: Vec<u64> = []
+    bracket_end: u64 = 0
+}
+
+priv fn Scopes.enter(mut s: Scopes, code: Code, dialect: Dialect, i: u64) -> u64 {
+    if !(dialect is .Python | .Ruby | .Elixir) {
+        while !s.open.is_empty() && code.partners[s.open[s.open.len() - 1]] < i { s.open.truncate(s.open.len() - 1) }
+        let scope = s.innermost(code)
+        if code.partners[i] > i { s.open.push(i) }
+        return scope
+    }
+    let is_inside_bracket = i < s.bracket_end
+    let brackets: str = if dialect is .Python { "([{" } else { "([" }
+    if code.is_kind(i, .Mark) && is_one_of(code.word_at(i)[0], brackets) { s.bracket_end = std.num.max(s.bracket_end, code.partners[i] + 1) }
+    if is_inside_bracket || !code.starts_line(i) { return s.innermost(code) }
+    while !s.open.is_empty() && code.tokens[s.open[s.open.len() - 1]].column >= code.tokens[i].column { s.open.truncate(s.open.len() - 1) }
+    let scope = s.innermost(code)
+    s.open.push(i)
+    scope
+}
+
+priv fn Scopes.innermost(s: Scopes, code: Code) -> u64 { if s.open.is_empty() { code.tokens.len() } else { s.open[s.open.len() - 1] } }
 
 priv fn braced(code: Code, role: Role, name: u64, open: u64) -> Found {
     let close = code.partners[open]
     Found { role, start: name, name, from: open + 1, to: close, end: close }
 }
 
-priv fn skips_group(code: Code, dialect: Dialect, i: u64) -> Option<u64> {
-    if !(dialect is .Script | .Lua) { return .None }
-    let open = if code.is_any(i, "xdescribe xcontext") { i + 1 } else { i + 3 }
-    let skips = open == i + 1 || (code.is_any(i, "describe suite context") && code.is_any(i + 2, "skip todo"))
-    if skips && code.is_at(open, "(") { .Some(code.partners[open]) } else { .None }
-}
-
-priv fn find_routine(code: Code, dialect: Dialect, i: u64, scope: u64, in_tests: bool) -> Option<Found> {
+priv fn find_routine(code: Code, dialect: Dialect, spot: Spot) -> Option<Found> {
     match dialect {
         .None => .None
-        .Go => find_go(code, i, in_tests)
-        .Rust => find_rust(code, i)
-        .Zig => find_zig(code, i)
-        .Blood => find_blood(code, i)
-        .Script => find_script(code, i)
-        .Lua => if find_lua_function(code, i) is .Some(found) { .Some(found) } else { find_script(code, i) }
-        .Python => find_python(code, i, scope, in_tests)
-        .Ruby | .Elixir => find_by_end(code, dialect, i, in_tests)
-        .D => find_d(code, i)
-        .Cpp => find_cpp(code, i)
-        .Jvm | .CSharp | .Swift | .Php => find_method(code, dialect, i, in_tests)
+        .Go => find_go(code, spot)
+        .Rust => find_rust(code, spot)
+        .Zig => find_zig(code, spot.i)
+        .Blood => find_blood(code, spot.i)
+        .Script => find_script(code, spot.i)
+        .Lua => if find_lua_function(code, spot.i) is .Some(found) { .Some(found) } else { find_script(code, spot.i) }
+        .Python => find_python(code, spot)
+        .Ruby | .Elixir => find_by_end(code, dialect, spot)
+        .D => find_d(code, spot.i)
+        .Cpp => find_cpp(code, spot.i)
+        .Jvm | .Kotlin | .CSharp | .Swift | .Php => find_method(code, dialect, spot)
     }
-}
-
-priv fn find_go(code: Code, i: u64, in_tests: bool) -> Option<Found> {
-    if !code.is_at(i, "func") { return .None }
-    let name = if code.is_at(i + 1, "(") { code.partners[i + 1] + 1 } else { i + 1 }
-    if !code.is_kind(name, .Word) { return .None }
-    let open = code.block_from(name + 1)?
-    let word = code.word_at(name)
-    let is_test = in_tests && ["Test", "Fuzz"].any({ prefix: str =>
-        matches_at(word, 0, prefix) && (word.len() == prefix.len() || !std.text.is_ascii_lower(word[prefix.len()]))
-    }) && !code.is_at(name, "TestMain")
-    let found = braced(code, if is_test { .Test } else { .Helper }, name, open)
-    if is_test && code.is_at(open + 2, ".") && code.is_any(open + 3, "Skip Skipf SkipNow") { found.role = .Skipped }
-    .Some(found)
-}
-
-priv fn find_rust(code: Code, i: u64) -> Option<Found> {
-    if code.is_at(i, "#") {
-        let whole_file = code.is_at(i + 1, "!")
-        let open = if whole_file { i + 2 } else { i + 1 }
-        if !code.is_at(open, "[") || !code.is_at(open + 1, "cfg") { return .None }
-        let close = code.partners[open]
-        if !needs_test(code, open + 3, close - 1) { return .None }
-        if whole_file { return .Some(Found { role: .Support, start: i, name: i, from: i, to: i, end: code.tokens.len() - 1 }) }
-        let item = close + 1
-        while code.is_at(item, "#") { item = code.partners[item + 1] + 1 }
-        let end = match code.block_from(item) {
-            .Some(block) => code.partners[block]
-            .None => code.statement_end(item)
-        }
-        return .Some(Found { role: .Support, start: i, name: i, from: i, to: i, end })
-    }
-    if code.is_at(i, "macro_rules") && code.is_kind(i + 2, .Word) {
-        return .Some(braced(code, .Helper, i + 2, code.block_from(i + 3)?))
-    }
-    if !code.is_at(i, "fn") || !code.is_kind(i + 1, .Word) { return .None }
-    let open = code.block_from(i + 2)?
-    let start = code.item_start(i)
-    if !code.has_marker(start, i, "test rstest test_case proptest", b"[:") { return .Some(braced(code, .Helper, i + 1, open)) }
-    let found = braced(code, .Test, i + 1, open)
-    found.start = start
-    found.checks = code.has_marker(start, i, "should_panic", b"[") || returns_outcome(code, i + 2, open)
-    if code.has_marker(start, i, "ignore", b"[") { found.role = .Skipped }
-    .Some(found)
-}
-
-priv fn needs_test(code: Code, from: u64, to: u64) -> bool {
-    let i = from
-    while i < to {
-        let is_group = code.is_at(i + 1, "(")
-        if !is_group && code.is_at(i, "test") { return true }
-        if is_group && code.is_at(i, "all") && needs_test(code, i + 2, code.partners[i + 1]) { return true }
-        i = if is_group { code.partners[i + 1] + 1 } else { i + 1 }
-    }
-    false
-}
-
-priv fn returns_outcome(code: Code, params: u64, open: u64) -> bool {
-    if params >= open || !code.is_at(code.partners[params] + 1, "-") { return false }
-    let close = code.partners[open]
-    let ends_well = close >= open + 6 && code.is_at(close - 5, "Ok") && code.is_at(close - 3, "(") && code.is_at(close - 2, ")")
-    !ends_well
-}
-
-priv fn find_zig(code: Code, i: u64) -> Option<Found> {
-    if code.is_at(i, "fn") && code.is_kind(i + 1, .Word) {
-        return .Some(braced(code, .Helper, i + 1, code.block_from(i + 2)?))
-    }
-    if !code.is_at(i, "test") || code.follows(i, ".") { return .None }
-    let is_named = code.is_kind(i + 1, .Text)
-    let open = if code.is_at(i + 1, "{") { i + 1 } else { i + 2 }
-    if !code.is_at(open, "{") { return .None }
-    let found = braced(code, .Test, if open == i + 1 { i } else { i + 1 }, open)
-    if !is_named && read_body(code, .Zig, found) is .Empty | .Unchecked { .. } { found.role = .Support }
-    if code.is_at(open + 1, "return") && code.is_at(open + 4, "SkipZigTest") { found.role = .Skipped }
-    found.start = i
-    .Some(found)
-}
-
-priv fn find_blood(code: Code, i: u64) -> Option<Found> {
-    if code.is_at(i, "fn") && code.is_kind(i + 1, .Word) {
-        return .Some(braced(code, .Helper, i + 1, code.block_from(i + 2)?))
-    }
-    if !code.is_any(i, "test prop") || !code.is_kind(i + 1, .Text) { return .None }
-    if code.follows(i, ".") { return .None }
-    let found = braced(code, .Test, i + 1, code.block_from(i + 2)?)
-    found.start = code.item_start(i)
-    .Some(found)
-}
-
-priv fn find_lua_function(code: Code, i: u64) -> Option<Found> {
-    if !code.is_at(i, "function") { return .None }
-    let name = i + 1
-    while code.is_at(name + 1, ".") || code.is_at(name + 1, ":") { name += 2 }
-    let params = if code.is_at(name, "(") { name } else { name + 1 }
-    if params == name {
-        if i < 2 || !code.follows(i, "=") { return .None }
-        name = i - 2
-    }
-    if !code.is_kind(name, .Word) || !code.is_at(params, "(") { return .None }
-    let from = code.partners[params] + 1
-    let end = code.lua_end(from)
-    .Some(Found { role: .Helper, start: i, name, from, to: end, end })
-}
-
-priv fn Code.lua_end(code: Code, from: u64) -> u64 {
-    let depth: u64 = 1
-    for i in from..code.tokens.len() {
-        if code.is_any(i, "function if do") { depth += 1 }
-        if code.is_at(i, "end") { depth -= 1 }
-        if depth == 0 { return i }
-    }
-    code.tokens.len()
-}
-
-priv fn find_script_function(code: Code, i: u64) -> Option<Found> {
-    if !code.is_kind(i, .Word) || code.is_any(i, "if for while switch catch with function async return") { return .None }
-    let next = i + 1
-    if code.is_at(next, "(") {
-        let open = code.partners[next] + 1
-        if code.is_at(open, ":") { open = code.on_line_until(open, b"{") }
-        return if code.is_at(open, "{") { .Some(braced(code, .Helper, i, open)) } else { .None }
-    }
-    let is_declared = i > 0 && code.is_any(i - 1, "const let var")
-    if is_declared && code.is_at(next, ":") { next = code.on_line_until(next, b"=") }
-    if !code.is_at(next, "=") && !code.is_at(next, ":") { return .None }
-    let value = if code.is_at(next + 1, "async") { next + 2 } else { next + 1 }
-    if code.is_at(value, "function") { return .Some(braced(code, .Helper, i, code.block_from(value + 1)?)) }
-    let arrow = if code.is_at(value, "(") { code.partners[value] + 1 } else { value + 1 }
-    if code.is_at(arrow, ":") { arrow = code.on_line_until(arrow, b"=") }
-    if !code.is_at(arrow, "=") || !code.is_at(arrow + 1, ">") { return .None }
-    let body = arrow + 2
-    if code.is_at(body, "{") { return .Some(braced(code, .Helper, i, body)) }
-    let end = code.expression_end(body)
-    .Some(Found { role: .Helper, start: i, name: i, from: body, to: end, end })
-}
-
-priv fn find_script(code: Code, i: u64) -> Option<Found> {
-    if find_script_function(code, i) is .Some(found) { return .Some(found) }
-    if !code.is_any(i, "it test xit xtest specify") || code.follows(i, ".") { return .None }
-    let role: Role = if code.is_any(i, "xit xtest") { .Skipped } else { .Test }
-    let checks = false
-    let open = i + 1
-    while code.is_at(open, ".") {
-        if !code.is_any(open + 1, "only skip todo concurrent sequential serial each for skipIf runIf fails failing") { return .None }
-        if code.is_any(open + 1, "skip todo") { role = .Skipped }
-        if code.is_any(open + 1, "fails failing") { checks = true }
-        let takes_table = code.is_any(open + 1, "each for skipIf runIf")
-        open += 2
-        if takes_table && code.is_at(open, "(") { open = code.partners[open] + 1 }
-        if takes_table && code.is_kind(open, .Text) { open += 1 }
-    }
-    if !code.is_at(open, "(") || !code.is_kind(open + 1, .Text) { return .None }
-    let close = code.partners[open]
-    for k in open + 2..close {
-        let opens_body = code.is_at(k, "{") && (code.is_at(k - 1, ")") || code.is_at(k - 1, ">"))
-        if opens_body { return .Some(Found { role, start: i, name: open + 1, from: k + 1, to: code.partners[k], end: close, checks }) }
-        let is_arrow = code.is_at(k, ">") && code.is_at(k - 1, "=") && !code.is_at(k + 1, "{")
-        let is_function = code.is_at(k, "function") && code.is_at(k + 1, "(")
-        if is_arrow { return .Some(Found { role, start: i, name: open + 1, from: k + 1, to: close, end: close, checks }) }
-        if is_function && !code.is_at(code.partners[k + 1] + 1, "{") {
-            return .Some(Found { role, start: i, name: open + 1, from: code.partners[k + 1] + 1, to: close - 1, end: close, checks })
-        }
-    }
-    if role is .Skipped { .Some(Found { role, start: i, name: open + 1, from: close, to: close, end: close }) } else { .None }
-}
-
-priv fn find_python(code: Code, first: u64, scope: u64, in_tests: bool) -> Option<Found> {
-    let i = if code.is_at(first, "async") { first + 1 } else { first }
-    if !code.is_at(i, "def") || !code.is_at(i + 2, "(") || code.follows(first, "async") { return .None }
-    let column = code.tokens[first].column
-    let from = code.partners[i + 2] + 1
-    while from < code.tokens.len() && !code.is_at(from, ":") { from = std.num.max(from, code.partners[from]) + 1 }
-    let end = code.indented_end(from + 1, column)
-    if code.is_kind(from + 1, .Text) && !code.is_at(from + 2, ".") { from += 1 }
-    let found = Found { role: .Helper, start: first, name: i + 1, from: std.num.min(from + 1, end), to: end, end: end - 1 }
-    if !matches_at(code.word_at(i + 1), 0, b"test") || !in_tests { return .Some(found) }
-    if scope < code.tokens.len() && !is_test_class(code, scope) { return .Some(found) }
-    found.role = .Test
-    let k = first
-    while k > 0 {
-        k -= 1
-        if !code.starts_line(k) || code.tokens[k].column > column { continue }
-        if !code.is_at(k, "@") { break }
-        found.start = k
-        if code.has_marker(k, first, "skip", b"@.") { found.role = .Skipped }
-        if code.has_marker(k, first, "expectedFailure", b"@.") { found.checks = true }
-    }
-    .Some(found)
-}
-
-priv fn is_test_class(code: Code, scope: u64) -> bool {
-    if !code.is_at(scope, "class") { return false }
-    let i = scope + 1
-    while i < code.tokens.len() && !code.is_at(i, ":") {
-        if find(code.word_at(i), 0, b"Test") is .Some(_) { return true }
-        i += 1
-    }
-    false
-}
-
-priv fn always_skips(code: Code, i: u64) -> bool {
-    if !code.is_at(i, "skip") || code.is_at(i + 1, "?") { return false }
-    let k = i + 1
-    while k < code.tokens.len() && code.tokens[k].line == code.tokens[i].line {
-        if code.is_any(k, "if unless") { return false }
-        k += 1
-    }
-    true
-}
-
-priv fn find_by_end(code: Code, dialect: Dialect, i: u64, in_tests: bool) -> Option<Found> {
-    if !code.starts_line(i) { return .None }
-    let is_def = code.is_any(i, "def defp") && code.is_kind(i + 1, .Word)
-    let words: str = if dialect is .Elixir { "test property" } else { "test it xit specify" }
-    let name = if code.is_at(i + 1, "(") { i + 2 } else { i + 1 }
-    let is_case = in_tests && code.is_any(i, words) && code.is_kind(name, .Text)
-    if !is_def && !is_case { return .None }
-    let brace = if name == i + 2 { code.partners[i + 1] + 1 } else { name + 1 }
-    if is_case && code.is_at(brace, "{") {
-        let role: Role = if code.is_at(i, "xit") { .Skipped } else { .Test }
-        return .Some(Found { role, start: i, name, from: brace + 1, to: code.partners[brace], end: code.partners[brace] })
-    }
-    let column = code.tokens[i].column
-    let end = code.indented_end(i + 1, column)
-    while code.is_any(end, "ensure rescue else after catch") { end = code.indented_end(end + 1, column) }
-    if !code.is_at(end, "end") { return .None }
-    let from = i + 2
-    if is_case || dialect is .Elixir {
-        while from < end && !code.is_at(from, "do") { from += 1 }
-        if from == end { return .None }
-        from += 1
-    } else if code.is_at(from, "(") {
-        from = code.partners[from] + 1
-    }
-    let is_test = is_case || (dialect is .Ruby && in_tests && matches_at(code.word_at(i + 1), 0, b"test_"))
-    let found = Found { role: if is_test { .Test } else { .Helper }, start: i, name: if is_case { name } else { i + 1 }, from, to: end, end }
-    let is_tagged = i >= 4 && code.is_at(i - 4, "@") && code.is_at(i - 1, "skip")
-    if is_test && (code.is_at(i, "xit") || always_skips(code, from) || is_tagged) { found.role = .Skipped }
-    .Some(found)
-}
-
-priv fn find_d(code: Code, i: u64) -> Option<Found> {
-    if code.is_at(i, "unittest") && code.is_at(i + 1, "{") { return .Some(braced(code, .Test, i, i + 1)) }
-    find_call_block(code, i)
-}
-
-priv fn find_cpp(code: Code, i: u64) -> Option<Found> {
-    let is_test = code.is_any(i, "TEST TEST_F TEST_P TYPED_TEST TYPED_TEST_P TEST_CASE SCENARIO") && code.is_at(i + 1, "(")
-    if !is_test { return find_call_block(code, i) }
-    let close = code.partners[i + 1]
-    if !code.is_at(close + 1, "{") { return .None }
-    let name = if code.is_kind(i + 2, .Text) { i + 2 } else { close - 1 }
-    let found = braced(code, .Test, name, close + 1)
-    for k in i + 2..close {
-        if matches_at(code.word_at(k), 0, b"DISABLED_") { found.role = .Skipped }
-    }
-    found.start = i
-    .Some(found)
-}
-
-priv fn find_call_block(code: Code, i: u64) -> Option<Found> {
-    let is_name = code.is_kind(i, .Word) || (code.is_kind(i, .Text) && code.follows(i, "fun"))
-    if !is_name || !code.is_at(i + 1, "(") { return .None }
-    if code.is_any(i, "if for while switch catch return when synchronized using lock foreach elseif match") { return .None }
-    if code.follows(i, ".") || code.follows(i, "new") { return .None }
-    let after = code.partners[i + 1] + 1
-    for k in after..std.num.min(after + 24, code.tokens.len()) {
-        if code.is_at(k, "{") { return .Some(braced(code, .Helper, i, k)) }
-        if code.is_at(k, "=") && !code.is_at(k + 1, "=") {
-            if code.block_from(k + 1) is .Some(open) {
-                if code.tokens[open].line <= code.tokens[k].line + 1 {
-                    return .Some(Found { role: .Helper, start: i, name: i, from: k + 1, to: code.partners[open], end: code.partners[open] })
-                }
-            }
-            let end = k + 1
-            while end < code.tokens.len() && code.tokens[end].line == code.tokens[k + 1].line { end += 1 }
-            return .Some(Found { role: .Helper, start: i, name: i, from: k + 1, to: end, end: end - 1 })
-        }
-        if code.is_kind(k, .Mark) && is_one_of(code.word_at(k)[0], b";}(),+-*/|&") && !code.is_at(k, ",") { return .None }
-    }
-    .None
-}
-
-priv fn has_fixed_skip(code: Code, from: u64, to: u64) -> bool {
-    if code.has_marker(from, to, "SkipUnless SkipWhen", b"(,") { return false }
-    for i in from + 1..to {
-        let depends = code.is_at(i + 1, "(") && code.is_at(i + 2, "if")
-        if code.is_any(i, "Skip disabled") && is_one_of(code.word_at(i - 1)[0], b"(,.") && !depends { return true }
-    }
-    false
-}
-
-priv fn find_method(code: Code, dialect: Dialect, i: u64, in_tests: bool) -> Option<Found> {
-    let found = find_call_block(code, i)?
-    let start = code.item_start(i)
-    let is_named_test = in_tests && matches_at(code.word_at(i), 0, b"test")
-    let is_test = match dialect {
-        .Jvm => code.has_marker(start, i, "Test ParameterizedTest RepeatedTest TestFactory TestTemplate", b"@")
-        .CSharp => code.has_marker(start, i, "Test Fact Theory TestCase TestMethod DataTestMethod", b"[,")
-        .Swift => code.has_marker(start, i, "Test", b"@") || (is_named_test && code.follows(i, "func"))
-        .Php => is_named_test && code.follows(i, "function")
-        .None | .Blood | .Cpp | .D | .Elixir | .Go | .Lua | .Python | .Ruby | .Rust | .Script | .Zig => false
-    }
-    if !is_test { return .Some(found) }
-    found.role = .Test
-    found.start = start
-    found.checks = code.has_marker(start, i, "expected ExpectedException expectedExceptions", b"([,")
-    let is_skipped = code.has_marker(start, i, "Disabled Ignore Ignored", b"@[") || has_fixed_skip(code, start, i)
-    if is_skipped { found.role = .Skipped }
-    .Some(found)
 }
 
 priv fn fingerprint(code: Code, found: Found) -> Option<u64> {
@@ -430,7 +137,7 @@ priv fn fingerprint(code: Code, found: Found) -> Option<u64> {
 priv fn header_print(code: Code, scope: u64) -> u64 {
     if scope >= code.tokens.len() { return 0 }
     let is_bracket = code.partners[scope] > scope
-    let from = if is_bracket { code.item_start(scope) } else { scope }
+    let from = if is_bracket { code.item_start(scope, 0) } else { scope }
     let to = scope
     while !is_bracket && to < code.tokens.len() && to < scope + HEADER_TOKENS && code.tokens[to].line == code.tokens[scope].line { to += 1 }
     let hash = std.hash.Xxh64.new(0)

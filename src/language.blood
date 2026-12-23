@@ -65,7 +65,7 @@ pub enum Strings {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Dialect { None, Blood, CSharp, Cpp, D, Elixir, Go, Jvm, Lua, Php, Python, Ruby, Rust, Script, Swift, Zig }
+pub enum Dialect { None, Blood, CSharp, Cpp, D, Elixir, Go, Jvm, Kotlin, Lua, Php, Python, Ruby, Rust, Script, Swift, Zig }
 
 pub struct Language {
     pub name: str

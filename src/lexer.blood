@@ -32,6 +32,7 @@ pub fn lex(text: [u8], language: LanguageId) -> Source {
     let source = Source { tokens: [], lines: [.Blank] }
     let cursor = Cursor {}
     let body_end: u64 = 0
+    let budget = HoleBudget.for_text(text)
     if matches_at(text, 0, b"#!") && !matches_at(text, 2, b"[") { source.cover(text, mut cursor, line_end(text, 0), .Comment) }
     while cursor.at < text.len() {
         let c = text[cursor.at]
@@ -62,7 +63,7 @@ pub fn lex(text: [u8], language: LanguageId) -> Source {
         }
         let after_word = cursor.at > 0 && is_word(text[cursor.at - 1])
         if !after_word || !is_word(c) {
-            if literal_end(text, cursor.at, strings) is .Some(end) {
+            if literal_end(text, cursor.at, strings, mut budget) is .Some(end) {
                 let is_docs = (strings is .Python && opens_docstring(text, cursor, source.tokens)) || follows_doc_attribute(text, source.tokens)
                 source.take(text, mut cursor, std.num.max(end, cursor.at + 1), .Text, if is_docs { .Comment } else { .Code })
                 continue

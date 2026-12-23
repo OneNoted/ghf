@@ -1,0 +1,83 @@
+namespace ghf
+
+priv const SIGNATURE_TOKENS: u64 = 64
+pub const CONTROL_WORDS: str = "if for while switch catch return when synchronized using lock foreach elseif match try fixed else with var typeof nameof sizeof default super this base"
+
+priv fn find_method(code: Code, dialect: Dialect, spot: Spot) -> Option<Found> {
+    let i = spot.i
+    let found = if dialect is .Kotlin { find_kotlin_function(code, i)? } else { find_call_block(code, dialect, i)? }
+    let start = match dialect {
+        .Kotlin => code.declaration_start(i)
+        .Swift => code.declaration_start(i - 1)
+        _ => code.item_start(i, spot.floor)
+    }
+    let is_named_test = spot.in_tests && matches_at(code.word_at(i), 0, b"test")
+    let is_test = match dialect {
+        .Jvm | .Kotlin => code.has_marker(start, i, "Test ParameterizedTest RepeatedTest TestFactory TestTemplate", b"@")
+        .CSharp => code.has_marker(start, i, "Test Fact Theory TestCase TestMethod DataTestMethod", b"[,")
+        .Swift => code.has_marker(start, i, "Test", b"@") || is_named_test
+        .Php => (code.has_marker(start, i, "Test", b"[,") || is_named_test) && in_test_class(code, spot.scope)
+        .None | .Blood | .Cpp | .D | .Elixir | .Go | .Lua | .Python | .Ruby | .Rust | .Script | .Zig => false
+    }
+    if !is_test { return .Some(found) }
+    found.role = .Test
+    found.start = start
+    found.checks = code.has_marker(start, i, "expected ExpectedException expectedExceptions timeout Timeout", b"([,@")
+    let is_skipped = code.has_marker(start, i, "Disabled Ignore Ignored", b"@[") || has_fixed_skip(code, start, i)
+    if is_skipped { found.role = .Skipped }
+    .Some(found)
+}
+
+priv fn find_call_block(code: Code, dialect: Dialect, i: u64) -> Option<Found> {
+    if !code.is_kind(i, .Word) || code.is_any(i, CONTROL_WORDS) { return .None }
+    if code.follows(i, ".") || code.follows(i, "new") || code.follows(i, "@") { return .None }
+    if (dialect is .Swift && !code.follows(i, "func")) || (dialect is .Php && !code.follows(i, "function")) { return .None }
+    let k = code.partner(code.arguments_of(i)?) + 1
+    let stop = std.num.min(k + SIGNATURE_TOKENS, code.tokens.len())
+    while k < stop {
+        if code.is_at(k, "{") { return .Some(braced(code, .Helper, i, k)) }
+        if code.is_at(k, "=") {
+            if !code.is_at(k + 1, ">") || !(dialect is .CSharp | .D) { return .None }
+            let end = code.statement_end(k + 2)
+            return .Some(Found { role: .Helper, start: i, name: i, from: k + 2, to: end, end })
+        }
+        if code.is_at(k, "-") && code.is_at(k + 1, ">") {
+            k += 2
+            continue
+        }
+        let is_type = code.is_at(k, "(") && (code.follows(k, "new") || (code.follows(k, ">") && code.follows(k - 1, "-")))
+        if is_type || code.is_at(k, "[") {
+            k = code.partners[k] + 1
+            continue
+        }
+        if code.is_kind(k, .Mark) && is_one_of(code.word_at(k)[0], b";}])(+-*/|&") { return .None }
+        k += 1
+    }
+    .None
+}
+
+priv fn in_test_class(code: Code, scope: u64) -> bool {
+    if scope >= code.tokens.len() { return false }
+    for i in code.item_start(scope, 0)..scope {
+        if code.is_at(i, "trait") || ends_with_any(code.word_at(i), "Test Tests TestCase") { return true }
+    }
+    false
+}
+
+priv fn has_fixed_skip(code: Code, from: u64, to: u64) -> bool {
+    if code.has_marker(from, to, "SkipUnless SkipWhen", b"(,") { return false }
+    for i in from + 1..to {
+        let depends = code.is_at(i + 1, "(") && code.is_at(i + 2, "if")
+        if code.is_any(i, "Skip disabled") && is_one_of(code.word_at(i - 1)[0], b"(,.") && !depends && !is_in_row(code, i, from) { return true }
+    }
+    false
+}
+
+priv fn is_in_row(code: Code, i: u64, from: u64) -> bool {
+    let k = i
+    while k > from + 1 {
+        k = std.num.min(k - 1, code.partners[k - 1])
+        if code.is_at(k, "(") && code.partners[k] > i { return code.is_any(k - 1, "InlineData MemberData ClassData TestCase TestCaseSource") }
+    }
+    false
+}
