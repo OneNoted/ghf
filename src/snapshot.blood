@@ -40,6 +40,7 @@ pub fn attribute_files_above(folder: str) -> Vec<str> {
 
 pub const MAX_FILE_BYTES: u64 = 16_777_216
 priv const MAX_UNPACKED_BYTES: u64 = 17_179_869_184
+priv const MAX_KEPT_BYTES: u64 = 2_147_483_648
 priv const UNPACK_STEP: u64 = 1_048_576
 
 @derive(Copy, Eq)
@@ -73,6 +74,7 @@ pub struct Unpacker {
     priv reader: tar.Reader
     priv plain: Vec<u8>
     priv entry: EntryUse
+    priv kept: u64
     priv progress: Progress
     priv root: Root
     priv snapshot: Snapshot
@@ -85,6 +87,7 @@ pub fn Unpacker.new() -> Unpacker {
         reader: tar.Reader.with_options(tar.Options { validate_paths: false }),
         plain: [],
         entry: .Skip,
+        kept: 0,
         progress: .Reading,
         root: .Unseen,
         snapshot: Snapshot {},
@@ -112,6 +115,11 @@ pub fn Unpacker.push(mut u: Unpacker, languages: Languages, chunk: [u8]) fails {
     }
 }
 
+priv fn Unpacker.make_room(mut u: Unpacker, size: u64) fails { Error } {
+    u.kept += size
+    if u.kept > MAX_KEPT_BYTES { fail Error { message: "there is more than 2 GB of text here, which is more than ghf can hold at once" } }
+}
+
 priv fn Unpacker.take_plain(mut u: Unpacker, languages: Languages) fails { Error } {
     if u.progress is .Ended { return }
     u.reader.push(u.plain)
@@ -132,6 +140,7 @@ priv fn Unpacker.take_entries(mut u: Unpacker, languages: Languages) fails { Err
                 let is_wanted = header.kind is .Regular && is_countable(languages, header.path)
                 u.entry = if is_wanted && header.size <= MAX_FILE_BYTES { .Keep } else { .Skip }
                 if u.entry is .Keep {
+                    u.make_room(header.size)?
                     u.snapshot.files.push(SourceFile { path: header.path.clone(), bytes: std.bytes.Bytes.with_capacity(header.size) })
                 }
             }
@@ -145,7 +154,13 @@ priv fn Unpacker.take_entries(mut u: Unpacker, languages: Languages) fails { Err
                 if u.entry is .Keep {
                     let last = u.snapshot.files.len() - 1
                     let bytes = std.mem.replace(mut u.snapshot.files[last].bytes, std.bytes.Bytes.new())
-                    if move as_text(move bytes) is .Some(text) { u.snapshot.files[last].bytes = move text } else { u.snapshot.files.truncate(last) }
+                    let size = bytes.len()
+                    if move as_text(move bytes) is .Some(text) {
+                        u.snapshot.files[last].bytes = move text
+                    } else {
+                        u.snapshot.files.truncate(last)
+                        u.kept -= size
+                    }
                 }
                 u.entry = .Skip
             }
@@ -338,6 +353,12 @@ test "a subfolder keeps the rules and the meaning of the folders above it" {
     assert [r.path.clone() for r in reports] == ["a.py", "c.py"]
     assert [r.place for r in reports] == [Place.Tests, .Vendored]
     assert attribute_files_above("a/b/") == [".gitattributes", "a/.gitattributes"]
+}
+
+test "text that would not fit in memory is refused" {
+    let unpacker = Unpacker.new()
+    unpacker.make_room(MAX_KEPT_BYTES)?
+    assert (try unpacker.make_room(1)) is .Err(_)
 }
 
 test "a cut-off archive is refused" {
