@@ -53,7 +53,9 @@ priv fn teardown_body(code: Code, dialect: Dialect, spot: Spot) -> Option<Found>
         .Swift | .Php => if code.is_any(i, TEARDOWN_NAMES) { find_call_block(code, dialect, i) } else { .None }
         .Python => {
             let name = if code.is_at(i, "async") { i + 2 } else { i + 1 }
-            if code.starts_line(i) && code.is_any(name, TEARDOWN_NAMES) { find_python(code, spot) } else { .None }
+            if !code.starts_line(i) || !code.is_any(name, TEARDOWN_NAMES) { return .None }
+            let has_base = code.is_at(spot.scope, "class") && code.is_at(spot.scope + 2, "(")
+            if code.is_any(name, "tearDown asyncTearDown") && !has_base { .None } else { find_python(code, spot) }
         }
         .Ruby => find_ruby_teardown(code, i)
         .None | .Blood | .Cpp | .D | .Elixir | .Go | .Rust | .Zig => .None

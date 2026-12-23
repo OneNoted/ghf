@@ -45,10 +45,33 @@ priv fn skips_every_row(code: Code, open: u64) -> bool {
 }
 
 priv fn is_skipped_row(code: Code, from: u64, to: u64) -> bool {
-    for i in from + 2..to {
-        if code.is_at(i, "skip") && code.is_at(i - 1, ".") && code.is_at(i - 2, "mark") { return true }
+    let open = if code.is_at(from + 1, ".") { from + 3 } else { from + 1 }
+    if !code.is_at(open - 1, "param") || !code.is_at(open, "(") || code.partners[open] + 1 != to { return false }
+    let item = open + 1
+    while item < code.partners[open] {
+        let end = code.item_end(item, code.partners[open])
+        if code.is_at(item, "marks") && code.is_at(item + 1, "=") { return holds_skip(code, item + 2, end) }
+        item = end + 1
     }
     false
+}
+
+priv fn holds_skip(code: Code, from: u64, to: u64) -> bool {
+    if !code.is_at(from, "[") && !code.is_at(from, "(") { return is_skip_mark(code, from, to) }
+    if code.partners[from] + 1 != to { return false }
+    let mark = from + 1
+    while mark < to - 1 {
+        let end = code.item_end(mark, to - 1)
+        if is_skip_mark(code, mark, end) { return true }
+        mark = end + 1
+    }
+    false
+}
+
+priv fn is_skip_mark(code: Code, from: u64, to: u64) -> bool {
+    let name = from
+    while code.is_at(name + 1, ".") { name += 2 }
+    code.is_at(name, "skip") && (name + 1 == to || (code.is_at(name + 1, "(") && code.partners[name + 1] + 1 == to))
 }
 
 priv fn is_test_class(code: Code, scope: u64) -> bool {
