@@ -9,7 +9,6 @@ pub struct SourceFile {
 
 pub struct Snapshot {
     pub files: Vec<SourceFile> = []
-    pub too_large: u64 = 0
 }
 
 pub const MAX_FILE_BYTES: u64 = 67_108_864
@@ -79,7 +78,6 @@ priv fn Unpacker.take_entries(mut u: Unpacker, languages: Languages) fails { Err
             }
             .Entry { header } => {
                 let is_wanted = header.kind is .Regular && is_countable(languages, header.path)
-                if is_wanted && header.size > MAX_FILE_BYTES { u.snapshot.too_large += 1 }
                 u.entry = if is_wanted && header.size <= MAX_FILE_BYTES { .Keep } else { .Skip }
                 if u.entry is .Keep {
                     u.snapshot.files.push(SourceFile { path: header.path.clone(), bytes: std.bytes.Bytes.with_capacity(header.size) })
@@ -143,12 +141,8 @@ pub fn read_folder(languages: Languages, path: str) -> Snapshot needs { std.sys.
     let snapshot = Snapshot {}
     while walker.next() is .Some(entry) {
         if !(entry.kind is .File) || !is_countable(languages, entry.rel) { continue }
-        let bytes = std.sys.Fs.read(entry.path) ?? continue
-        if bytes.len() > MAX_FILE_BYTES {
-            snapshot.too_large += 1
-            continue
-        }
-        snapshot.files.push(SourceFile { path: entry.rel.clone(), bytes: std.bytes.Bytes.from_vec(move bytes) })
+        let bytes = std.sys.Fs.read_regular_bounded(entry.path, MAX_FILE_BYTES) ?? continue
+        snapshot.files.push(SourceFile { path: entry.rel.clone(), bytes: move bytes })
     }
     snapshot
 }

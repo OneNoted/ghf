@@ -50,31 +50,43 @@ priv fn content_hash(bytes: [u8]) -> u64 {
 pub fn Change.between(old: Reading, new: Reading) -> Change {
     let old_files = by_path(old)
     let new_files = by_path(new)
-    let moved_from: Set<u64> = Set.new()
-    for file in old.snapshot.files {
-        if !new_files.contains_str(file.path) { let _ = moved_from.insert(content_hash(file.bytes)) }
-    }
-    let moved_to: Set<u64> = Set.new()
     let old_reports: Map<str, u64> = Map.new()
-    for i in 0..old.reports.len() { old_reports.insert(old.reports[i].path.clone(), i) }
+    let movable: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..old.reports.len() {
+        let path = old.reports[i].path.clone()
+        if !new_files.contains_str(path) {
+            let hash = content_hash(old.snapshot.files[old_files.get_str(path) ?? continue].bytes)
+            let same = movable.lookup(hash) ?? []
+            same.push(i)
+            movable.insert(hash, same)
+        }
+        old_reports.insert(path, i)
+    }
+    let moved: Set<u64> = Set.new()
     let nothing = std.bytes.Bytes.new()
     let change = Change { lines: LineDelta {}, cases: case_delta(old.reports, new.reports), files: [], useless: [] }
     for report in new.reports {
         let after: [u8] = new.snapshot.files[new_files.get_str(report.path) ?? continue].bytes.view_of()
         if old_reports.lookup_str(report.path) is .Some(i) {
             let before: [u8] = old.snapshot.files[old_files.get_str(report.path) ?? continue].bytes.view_of()
-            if std.bytes.eq(before, after) { continue }
-            change.record(report.path, old.reports[i].marks, before, report.marks, after)
-        } else if moved_from.contains(content_hash(after)) {
-            let _ = moved_to.insert(content_hash(after))
+            if !std.bytes.eq(before, after) { change.record(report.path, old.reports[i].marks, before, report.marks, after) }
+            continue
+        }
+        let source: Option<u64> = .None
+        for i in movable.lookup(content_hash(after)) ?? [] {
+            if source is .None && !moved.contains(i) { source = .Some(i) }
+        }
+        if source is .Some(i) {
+            let _ = moved.insert(i)
+            change.record(report.path, old.reports[i].marks, after, report.marks, after)
         } else {
             change.record(report.path, [], nothing, report.marks, after)
         }
     }
-    for report in old.reports {
-        if new_files.contains_str(report.path) { continue }
-        let before: [u8] = old.snapshot.files[old_files.get_str(report.path) ?? continue].bytes.view_of()
-        if !moved_to.contains(content_hash(before)) { change.record(report.path, report.marks, before, [], nothing) }
+    for i in 0..old.reports.len() {
+        if moved.contains(i) || new_files.contains_str(old.reports[i].path) { continue }
+        let before: [u8] = old.snapshot.files[old_files.get_str(old.reports[i].path) ?? continue].bytes.view_of()
+        change.record(old.reports[i].path, old.reports[i].marks, before, [], nothing)
     }
     change.files.sort_by { a, b => b.lines.size().cmp(a.lines.size()) }
     let known: Set<str> = Set.new()
@@ -85,15 +97,26 @@ pub fn Change.between(old: Reading, new: Reading) -> Change {
     change
 }
 
+priv fn mark_at(marks: [Option<Part>], line: u64) -> Option<Part> { if line < marks.len() { marks[line] } else { .None } }
+
 priv fn Change.record(mut c: Change, path: str, old_marks: [Option<Part>], before: [u8], new_marks: [Option<Part>], after: [u8]) {
     let lines = LineDelta {}
     for edit in diff.diff_lines(before, after) {
-        if edit.op is .Equal { continue }
-        for line in edit.a_start..std.num.min(edit.a_start + edit.a_len, old_marks.len()) {
-            if old_marks[line] is .Some(part) { lines.removed.count(part) }
+        if edit.op is .Equal {
+            for i in 0..edit.a_len {
+                let was = mark_at(old_marks, edit.a_start + i)
+                let now = mark_at(new_marks, edit.b_start + i)
+                if was == now { continue }
+                if was is .Some(part) { lines.removed.count(part) }
+                if now is .Some(part) { lines.added.count(part) }
+            }
+            continue
         }
-        for line in edit.b_start..std.num.min(edit.b_start + edit.b_len, new_marks.len()) {
-            if new_marks[line] is .Some(part) { lines.added.count(part) }
+        for line in edit.a_start..edit.a_start + edit.a_len {
+            if mark_at(old_marks, line) is .Some(part) { lines.removed.count(part) }
+        }
+        for line in edit.b_start..edit.b_start + edit.b_len {
+            if mark_at(new_marks, line) is .Some(part) { lines.added.count(part) }
         }
     }
     if lines.size() == 0 { return }

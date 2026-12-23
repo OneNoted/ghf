@@ -31,7 +31,7 @@ pub fn lex(text: [u8], language: LanguageId) -> Source {
     let strings = language.strings()
     let source = Source { tokens: [], lines: [.Blank] }
     let cursor = Cursor {}
-    if matches_at(text, 0, b"#!") { source.cover(text, mut cursor, line_end(text, 0), .Comment) }
+    if matches_at(text, 0, b"#!") && !matches_at(text, 2, b"[") { source.cover(text, mut cursor, line_end(text, 0), .Comment) }
     while cursor.at < text.len() {
         let c = text[cursor.at]
         if c == '\n' {

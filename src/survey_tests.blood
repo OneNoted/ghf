@@ -74,6 +74,8 @@ test "a test that cannot fail is useless" {
     assert reasons("tests/test_a.py", "def test_a():\n    \"\"\"Docs.\"\"\"\n    pass\n") == [.Empty]
     assert reasons("src/a.rs", "#[test]\nfn a() { assert!(true); }\n") == [.AlwaysPasses]
     assert reasons("a.test.js", "it('a', () => { expect(true).toBe(true) })\n") == [.AlwaysPasses]
+    assert reasons("tests/test_a.py", "def test_a():\n    assert True\n") == [.AlwaysPasses]
+    assert reasons("tests/test_a.py", "def test_a():\n    assert True") == [.AlwaysPasses]
     assert reasons("a_test.go", "func TestA(t *testing.T) { b(1) }\n") == [.AssertsNothing]
     assert reasons("src/a.rs", "#[test]\nfn a() { assert!(true); assert!(b()); }\n") == []
     assert reasons("src/a.blood", "test \"a\" {\n    let text = \"assert true\"\n    assert b(text)\n}\n") == []
@@ -91,4 +93,44 @@ test "a copy names the test it repeats" {
     assert reasons("tests/test_a.py", "@old\ndef test_a():\n${body}@new\ndef test_b():\n$body") == []
     let indented = body.replace("    ", "        ")
     assert reasons("tests/test_a.py", "class TestA:\n    def test_a(self):\n${indented}class TestB:\n    def test_a(self):\n$indented") == []
+}
+
+test "an assertion that fails or a helper that checks is not always passing" {
+    assert reasons("a.test.js", "it('a', () => { expect(true).toBe(1) })\n") == []
+    assert reasons("a.test.js", "it('a', () => { expect(true).toEqual(value) })\n") == []
+    assert reasons("src/a.rs", "#[test]\nfn a() { inner(); assert!(true); }\nfn inner() { assert_eq!(b(), 1); }\n") == []
+}
+
+test "a file that is only built for tests is all tests" {
+    assert test_lines("src/a.rs", "#![cfg(test)]\nfn help() {}\n") == (0, 2)
+    assert test_lines("src/a.rs", "#![no_std]\nfn a() {}\n") == (2, 0)
+}
+
+test "a file cut off anywhere can still be read" {
+    let languages = Languages.new()
+    let samples = [
+        ("a_test.go", "func TestA(t *testing.T) {\n\tt.Run(\"b\", func(t *testing.T) { t.Skip(`c`) })\n}\n"),
+        ("src/a.rs", "#![cfg(test)]\n#[test]\n#[ignore]\nfn a() { assert!(true, \"{}\", r#\"b\"#); }\n"),
+        ("src/a.zig", "test \"a\" { if (b) return error.SkipZigTest; try expect(true); }\n"),
+        ("src/a.blood", "test \"a\" (seed: u64) {\n    provide { Clock.Fixed } { assert b(\"$${c}\")? }\n}\n"),
+        ("a.test.ts", "describe.skip('x', () => {\n  test.each([1])(`a $${b}`, async (n) => { expect(true).toBe(true) })\n})\n"),
+        ("tests/test_a.py", "class TestA:\n    @skip\n    def test_a(self):\n        \"\"\"Doc\"\"\"\n        assert True\n"),
+        ("src/test/ATest.java", "class ATest {\n  @Test(expected = B.class) @Disabled\n  void a() throws C { assertTrue(true); }\n}\n"),
+        ("src/test/ATest.kt", "@Test fun `a b`() = runBlocking { assertTrue(true) }\n"),
+        ("A.Tests/ATests.cs", "[Fact(Skip = \"b\")]\npublic void A() => Assert.True(true);\n"),
+        ("Tests/ATests.swift", "final class ATests: XCTestCase {\n  @Test func testA() { XCTAssertTrue(true) }\n}\n"),
+        ("test/a.cc", "TEST_F(Fixture, a) { GTEST_SKIP(); EXPECT_TRUE(true); }\n"),
+        ("test/a_test.php", "<?php\nclass ATest { public function testA() { $$this->assertTrue(true); } }\n"),
+        ("test/a_test.rb", "class ATest\n  def test_a\n    skip if b\n    assert true\n  end\nend\n"),
+        ("test/a_test.exs", "@tag :skip\ntest \"a\", %{conn: conn} do\n  assert true\nend\n"),
+        ("src/a.d", "unittest { assert(true); }\n"),
+        ("test/a_spec.lua", "describe('a', function() it('b', function() assert.True(true) end) end)\n"),
+    ]
+    for each in samples {
+        let (path, text) = each
+        for end in 0..=text.len() {
+            let report = FileReport.read(languages, path, text[..end]) ?? continue
+            assert Survey.of([report]).tests <= 2
+        }
+    }
 }

@@ -158,7 +158,7 @@ priv fn flow(screen: Screen, entries: Vec<(str, str)>, gap: str) -> str {
 priv fn useless_summary(screen: Screen, survey: Survey) -> str {
     if survey.tests == 0 { return " No tests found.\n\n" }
     if survey.useless.is_empty() { return " None of the ${counted(survey.tests, "test", "tests")} look useless\n\n" }
-    let out = " ${screen.bold(screen.yellow(grouped(survey.useless.len())))} of ${counted(survey.tests, "test", "tests")} look useless\n"
+    let out = " ${screen.bold(screen.yellow(grouped(survey.useless.len())))} of ${counted(survey.tests, "test looks", "tests look")} useless\n"
     for order in 0..5 {
         let first: Option<u64> = .None
         let count: u64 = 0

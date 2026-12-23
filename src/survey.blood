@@ -83,8 +83,8 @@ priv fn judge(routine: Routine, checking: Set<str>, mut seen: Map<(u64, u64), u6
     if routine.role is .Skipped { return .Some(.NeverRuns) }
     match routine.body {
         .Empty => return .Some(.Empty)
-        .AlwaysPasses => return .Some(.AlwaysPasses)
-        .Unchecked { calls } => if !calls.any({ name => checking.contains_str(name) }) { return .Some(.AssertsNothing) }
+        .AlwaysPasses { calls } => if !reaches(calls, checking) { return .Some(.AlwaysPasses) }
+        .Unchecked { calls } => if !reaches(calls, checking) { return .Some(.AssertsNothing) }
         .Checks => {}
     }
     let print = routine.fingerprint?
@@ -93,6 +93,8 @@ priv fn judge(routine: Routine, checking: Set<str>, mut seen: Map<(u64, u64), u6
     seen.insert(key, routine.first_line + 1)
     .None
 }
+
+priv fn reaches(calls: Vec<str>, checking: Set<str>) -> bool { calls.any { name => checking.contains_str(name) } }
 
 priv fn checking_helpers(files: Vec<FileReport>) -> Set<str> {
     let checking: Set<str> = Set.new()
@@ -107,9 +109,12 @@ priv fn checking_helpers(files: Vec<FileReport>) -> Set<str> {
         for file in files {
             for routine in file.routines {
                 if !(routine.role is .Helper) || checking.contains_str(routine.name) { continue }
-                if routine.body is .Unchecked(calls) && calls.any({ name => checking.contains_str(name) }) {
-                    let _ = checking.insert(routine.name.clone())
+                let checks = match routine.body {
+                    .Unchecked { calls } => reaches(calls, checking)
+                    .AlwaysPasses { calls } => reaches(calls, checking)
+                    .Empty | .Checks => false
                 }
+                if checks { let _ = checking.insert(routine.name.clone()) }
             }
         }
     }

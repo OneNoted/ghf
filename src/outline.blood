@@ -6,7 +6,7 @@ pub enum Role { Helper, Support, Test, Skipped }
 @derive(Eq, Show)
 pub enum Body {
     Empty
-    AlwaysPasses
+    AlwaysPasses { calls: Vec<str> }
     Checks
     Unchecked { calls: Vec<str> }
 }
@@ -96,7 +96,7 @@ priv fn match_brackets(text: [u8], tokens: [Token]) -> Vec<u64> {
     partners
 }
 
-priv fn Code.starts_line(code: Code, i: u64) -> bool { i == 0 || code.tokens[i - 1].line < code.tokens[i].line }
+priv fn Code.starts_line(code: Code, i: u64) -> bool { i == 0 || i >= code.tokens.len() || code.tokens[i - 1].line < code.tokens[i].line }
 
 priv fn word_at(text: [u8], code: Code, i: u64) -> [u8] {
     if i >= code.tokens.len() { return text[0..0] }
@@ -463,7 +463,9 @@ priv fn always_passes(text: [u8], code: Code, i: u64) -> bool {
     let value = if has_paren { at + 1 } else { at }
     if !is_any(text, code, value, "true True") { return false }
     if is_at(text, code, i, b"expect") {
-        return is_any(text, code, value + 3, "toBe toBeTruthy toEqual") && !is_at(text, code, value + 5, b"false")
+        if !is_at(text, code, value + 1, b")") { return false }
+        if is_at(text, code, value + 3, b"toBeTruthy") { return true }
+        return is_any(text, code, value + 3, "toBe toEqual toStrictEqual") && is_any(text, code, value + 5, "true True") && is_at(text, code, value + 6, b")")
     }
     let ends = if has_paren { is_at(text, code, value + 1, b")") } else { code.starts_line(value + 1) || is_at(text, code, value + 1, b"}") }
     ends && is_any(text, code, i, "assert assertTrue assert_true IsTrue XCTAssertTrue EXPECT_TRUE ASSERT_TRUE True")
@@ -487,7 +489,7 @@ priv fn read_body(text: [u8], code: Code, dialect: Dialect, found: Found) -> Bod
         }
     }
     if is_empty { return .Empty }
-    if hollow && checks == 1 { return .AlwaysPasses }
+    if hollow && checks == 1 { return .AlwaysPasses(calls) }
     if checks > 0 { .Checks } else { .Unchecked(calls) }
 }
 
