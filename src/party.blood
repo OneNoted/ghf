@@ -1,0 +1,29 @@
+namespace ghf
+
+priv const PIECES: [str; 8] = ["*", ".", "'", "o", "+", "~", "^", "`"]
+priv const PARTY_COLORS: [u32; 6] = [0xFF5F5F, 0xFFD75F, 0x5FFF87, 0x5FD7FF, 0xAF87FF, 0xFF87D7]
+priv const PARTY_WIDTH: u64 = 56
+
+pub fn confetti(screen: Screen, seed: u64, row: u64) -> str {
+    let out: str = " "
+    let gap: u64 = 0
+    for x in 0..std.num.min(PARTY_WIDTH, std.num.max(screen.width, 12) - 2) {
+        let roll = std.hash.xxh64("$seed $row $x", 0)
+        if roll % 4 != 0 {
+            gap += 1
+            continue
+        }
+        out.push(" ".repeat(gap))
+        out.push(screen.tint(PARTY_COLORS[(roll >> 8) % PARTY_COLORS.len()], PIECES[(roll >> 16) % PIECES.len()]))
+        gap = 0
+    }
+    out.push("\n")
+    out
+}
+
+test "confetti fits the terminal and differs from row to row" {
+    let screen = Screen { width: 40 }
+    for row in 0..20 { assert confetti(screen, 7, row).trim_end().str_width() <= 40 }
+    assert confetti(screen, 7, 0) == confetti(screen, 7, 0)
+    assert confetti(screen, 7, 0) != confetti(screen, 7, 1)
+}

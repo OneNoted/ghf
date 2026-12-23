@@ -226,3 +226,11 @@ test "a Catch2 test is named by its first argument" {
     let survey = survey_one("test/a.cc", "TEST_CASE(\"one\", \"[unit]\") {}\nTEST(A, two) {}\n")
     assert [each.name.clone() for each in survey.useless] == ["\"one\"", "two"]
 }
+
+test "a file too big to read is data" {
+    let line = "x = 1\n"
+    let report = FileReport.read(Languages.new(), Attributes {}, "src/a.py", line.repeat(700_000))
+    assert report is .Some(found) && found.place is .Data && found.lines == 700_000
+    let vendored = FileReport.read(Languages.new(), Attributes {}, "vendor/a.py", line.repeat(700_000))
+    assert vendored is .Some(found) && found.place is .Vendored
+}

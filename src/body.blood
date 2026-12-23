@@ -1,28 +1,35 @@
 namespace ghf
 
-priv fn check_parts(first: u8) -> str {
-    match first {
-        'a' => "assert abort"
-        'c' => "check catch capture_ compare confirm"
-        'e' => "expect ensure error equal exec"
-        'f' => "fail fatal"
-        'm' => "must matches"
-        'p' => "panic"
-        'r' => "require raise refute"
-        's' => "should snapshot"
-        't' => "throw test"
-        'u' => "unreachable"
-        'v' => "verif validate"
-        'w' => "waitfor"
-        _ => ""
-    }
-}
-
 priv fn is_check(code: Code, i: u64) -> bool {
     if !code.is_kind(i, .Word) { return false }
     let word = code.word_at(i)
     for at in 0..word.len() {
-        if any_word(check_parts(std.text.ascii_lower(word[at])), { part => matches_any_case(word, at, part) }) { return true }
+        if starts_check(word, at) { return true }
+    }
+    false
+}
+
+priv fn starts_check(word: [u8], at: u64) -> bool {
+    match std.text.ascii_lower(word[at]) {
+        'a' => starts_any(word, at, ["assert", "abort"])
+        'c' => starts_any(word, at, ["check", "catch", "capture_", "compare", "confirm"])
+        'e' => starts_any(word, at, ["expect", "ensure", "error", "equal", "exec"])
+        'f' => starts_any(word, at, ["fail", "fatal"])
+        'm' => starts_any(word, at, ["must", "matches"])
+        'p' => starts_any(word, at, ["panic"])
+        'r' => starts_any(word, at, ["require", "raise", "refute"])
+        's' => starts_any(word, at, ["should", "snapshot"])
+        't' => starts_any(word, at, ["throw", "test"])
+        'u' => starts_any(word, at, ["unreachable"])
+        'v' => starts_any(word, at, ["verif", "validate"])
+        'w' => starts_any(word, at, ["waitfor"])
+        _ => false
+    }
+}
+
+priv fn starts_any(word: [u8], at: u64, parts: [str]) -> bool {
+    for part in parts {
+        if matches_any_case(word, at, part) { return true }
     }
     false
 }
@@ -72,8 +79,8 @@ pub fn read_body(code: Code, dialect: Dialect, found: Found) -> Body {
     let checks: u64 = 0
     let hollow = false
     let is_empty = true
-    let calls: Vec<str> = []
-    let bare_calls: Vec<str> = []
+    let calls: Vec<u64> = []
+    let bare_calls: Vec<u64> = []
     for k in found.from..found.to {
         if !code.is_at(k, "pass") && !code.is_at(k, ".") && !code.is_at(k, ";") { is_empty = false }
         if is_check(code, k) {
@@ -82,8 +89,8 @@ pub fn read_body(code: Code, dialect: Dialect, found: Found) -> Body {
         } else if stops_on_error(code, dialect, k) {
             checks += 1
         } else if code.is_kind(k, .Word) && !code.is_any(k, TRUTH_WORDS) && (dialect is .Ruby | .Elixir || code.is_at(k + 1, "!") || code.arguments_of(k) is .Some(_)) {
-            let name = std.text.from_utf8_lossy(code.word_at(k))
-            if dialect is .Jvm | .CSharp && !code.follows(k, ".") && !code.follows(k, "new") && !code.is_any(k, control_words(dialect)) { bare_calls.push(name.clone()) }
+            let name = word_id(code.word_at(k))
+            if dialect is .Jvm | .CSharp && !code.follows(k, ".") && !code.follows(k, "new") && !code.is_any(k, control_words(dialect)) { bare_calls.push(name) }
             calls.push(name)
         }
         if checks > 1 { return .Checks }

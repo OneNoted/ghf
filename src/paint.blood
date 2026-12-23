@@ -7,6 +7,7 @@ pub enum Palette { Plain, Basic, Full }
 pub struct Screen {
     pub palette: Palette = .Plain
     pub width: u64 = 80
+    pub is_terminal: bool = false
 }
 
 pub fn Screen.bold(s: Screen, text: str) -> str { s.wrap("1", text) }

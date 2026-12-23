@@ -1,0 +1,68 @@
+namespace ghf
+
+pub service Status {
+    fn show(text: str)
+}
+
+pub layer Status.Silent: Status { fn show(text: str) { let _ = text } }
+
+pub layer Status.Live: Status needs { std.sys.Stdio } {
+    fn show(text: str) {
+        if std.sys.Stdio.is_tty(2) { std.sys.Stdio.write_err_bytes("\r\x1b[K$text") ?? () }
+    }
+}
+
+priv const PROGRESS_WIDTH: u64 = 24
+
+pub fn download_line(name: str, told: str) -> str {
+    let latest = last_part(told)
+    let percent = percent_in(latest)
+    if latest.contains("Receiving objects") {
+        let line = " Downloading $name  ${progress_bar(percent ?? 0)}"
+        let comma = latest.find(", ") ?? return line
+        let bar = latest.find(" |") ?? return line
+        return "$line  ${latest[comma + 2..bar]}"
+    }
+    if told.contains("Receiving objects: 100%") { return " Unpacking $name…" }
+    if percent is .Some(done) { " GitHub is packing $name  ${progress_bar(done)}" } else { " Asking GitHub for $name…" }
+}
+
+priv fn progress_bar(percent: u64) -> str {
+    let filled = std.num.min(percent, 100) * PROGRESS_WIDTH / 100
+    "${"━".repeat(filled)}${"─".repeat(PROGRESS_WIDTH - filled)} $percent%"
+}
+
+priv fn last_part(told: str) -> str {
+    let latest: str = ""
+    for part in told.replace("\r", "\n").split("\n") {
+        if !part.trim().is_empty() { latest = part.trim() }
+    }
+    latest
+}
+
+priv fn percent_in(text: str) -> Option<u64> {
+    let end = text.find("%") ?? return .None
+    let start = end
+    while start > 0 && std.text.is_ascii_digit(text.byte(start - 1)) { start -= 1 }
+    .Some(std.num.parse_u64(text[start..end]) ?? return .None)
+}
+
+pub fn errors_in(told: str) -> str {
+    let errors = [part.trim() for part in told.replace("\r", "\n").split("\n") if part.starts_with("fatal:") || part.starts_with("error:")]
+    if errors.is_empty() { last_part(told) } else { std.text.join(errors, " ") }
+}
+
+test "git's progress becomes one line" {
+    let told = "remote: Counting objects: 100% (271/271), done.\nReceiving objects:  20% (55/271)\rReceiving objects:  50% (136/271), 12.30 MiB | 5.10 MiB/s\r"
+    assert download_line("a/b", told) == " Downloading a/b  ━━━━━━━━━━━━──────────── 50%  12.30 MiB"
+    assert download_line("a/b", "") == " Asking GitHub for a/b…"
+    assert download_line("a/b", "remote: Compressing objects:  25% (1/4)\r") == " GitHub is packing a/b  ━━━━━━────────────────── 25%"
+    for ending in ["Resolving deltas:  51% (18/35)\r", "From https://github.com/a/b\n"] {
+        assert download_line("a/b", "Receiving objects: 100% (9/9), 1 KiB | 1 KiB/s, done.\n$ending") == " Unpacking a/b…"
+    }
+}
+
+test "only git's own errors are repeated" {
+    assert errors_in("Receiving objects:  20% (55/271)\rfatal: early EOF\n") == "fatal: early EOF"
+    assert errors_in("something odd\n") == "something odd"
+}

@@ -14,8 +14,8 @@ pub fn Body.join(move b: Body, other: Body) -> Body {
     let .Unchecked { calls: more, bare_calls: more_bare } = other else { return b }
     match move b {
         .Unchecked { calls, bare_calls } => {
-            calls.append_cloned(more)
-            bare_calls.append_cloned(more_bare)
+            calls.append_copy(more)
+            bare_calls.append_copy(more_bare)
             .Unchecked { calls: move calls, bare_calls: move bare_calls }
         }
         .Empty | .AlwaysPasses => other.clone()

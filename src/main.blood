@@ -1,6 +1,6 @@
 namespace ghf
 
-priv const VERSION: str = "0.2.0"
+priv const VERSION: str = "0.3.0"
 priv const AFTER_HELP: str = """
     Examples:
       ghf BurntSushi/ripgrep            line counts, and tests that look useless
@@ -16,7 +16,7 @@ priv const AFTER_HELP: str = """
     it asserts nothing (even through its helpers), or it copies a test beside it.
     ghf reads the code without running it, so check a test before you delete it.
 
-    Private repositories use GH_TOKEN, GITHUB_TOKEN or `gh auth token`.
+    Private repositories, and facts such as stars, use GH_TOKEN, GITHUB_TOKEN or `gh auth token`.
 
     """
 
@@ -54,12 +54,10 @@ priv fn Commit.short_id(c: Commit) -> Option<str> {
     .Some(id[..std.num.min(id.len(), 12)].clone())
 }
 
-priv fn load(languages: Languages, target: Target, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.os.Libc, std.tasks.Tasks } fails { Error } {
+priv fn load(languages: Languages, target: Target, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals, Status, std.os.Libc, std.tasks.Tasks } fails { Error } {
     match target {
         .Github { repo } => provide { Stop.OnSignal } { read_github(languages, repo, view)? }
-        .Folder { path } => {
-            if view is .Now { [Commit { id: .None, snapshot: read_folder(languages, path) }] } else { provide { Stop.OnSignal } { read_local(languages, path, view)? } }
-        }
+        .Folder { path } => provide { Stop.OnSignal } { read_local(languages, path, view)? }
         .Archive { path } => {
             if !(view is .Now) { fail Error { message: "$path has no history to look through" } }
             [Commit { id: .None, snapshot: read_archive(languages, path)? }]
@@ -89,13 +87,22 @@ priv fn title_of(target: Target) -> str needs { std.sys.Fs } {
     }
 }
 
-priv fn run(c: Cli, screen: Screen) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Signals, std.os.Libc, std.tasks.Tasks } fails { Error } {
+priv fn run(c: Cli, screen: Screen) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Signals, Status, std.os.Libc, std.tasks.Tasks } fails { Error } {
     let (target, found) = Target.parse(c.target ?? ".")?
     let view = read_view(c, found)?
     if !(view is .Now | .At { .. }) && (c.tests || c.languages) { fail Error { message: "--tests and --languages show one point in time; leave them out to compare two" } }
     let languages = Languages.new()
     let title = title_of(target)
     let detail = describe_view(view)
+    if view is .Now && target is .Folder(path) {
+        let wants_facts = (c.json || !(c.tests || c.files || c.languages)) && (std.sys.Fs.exists(std.path.join(path, ".git")) ?? false)
+        let env = git_env(.None)
+        return scope {
+            let asked = fork { ask_folder(path, env, wants_facts) }
+            let reports = scan_folder(languages, path)
+            show_now(c, screen, Heading { title, detail, commit: .None }, reports, std.tasks.Task.join_ok(move asked))
+        }
+    }
     let commits = load(languages, target, view)?
     let last = commits.pop() ?? fail Error { message: "there is nothing to read" }
     if move (try commits.pop()) is .Ok(first) {
@@ -104,19 +111,26 @@ priv fn run(c: Cli, screen: Screen) -> str needs { std.sys.Fs, std.sys.Env, std.
         let h = Heading { title, detail, commit }
         return if c.json { change_json(h, change) } else { render_change(screen, h, change, c.files) }
     }
-    let h = Heading { title, detail, commit: last.short_id() }
-    let reports = last.snapshot.read_all(languages)
+    show_now(c, screen, Heading { title, detail, commit: last.short_id() }, last.snapshot.read_all(languages), last.facts)
+}
+
+priv fn ask_folder(path: str, env: Vec<str>, is_wanted: bool) -> Option<Facts> needs { std.sys.Process, std.sys.Clock } {
+    if is_wanted { local_facts(path, env) } else { .None }
+}
+
+priv fn show_now(c: Cli, screen: Screen, h: Heading, reports: Vec<FileReport>, facts: Option<Facts>) -> str needs { std.sys.Clock } {
     let survey = Survey.of(reports)
-    if c.json { return now_json(h, reports, survey) }
+    if c.json { return now_json(h, reports, survey, facts) }
     if c.tests { return render_useless(screen, h, survey) }
     if c.files { return render_files(screen, h, reports) }
     if c.languages { return render_languages(screen, h, reports) }
-    render_now(screen, h, reports, survey)
+    render_now(screen, h, reports, survey, if facts is .Some(found) { render_facts(screen, found, now()) } else { "" })
 }
 
 priv fn screen_for(color: std.sys.ColorMode) -> Screen needs { std.sys.Env, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
     let screen = Screen {}
     if std.sys.Stdio.is_tty(1) {
+        screen.is_terminal = true
         let fd = std.os.from_raw(1)
         if (try std.sys.Tty.winsize(fd)) is .Ok(size) && size.cols > 0 { screen.width = size.cols.to_u64() }
         let _ = std.os.into_raw(move fd)
@@ -129,15 +143,18 @@ priv fn screen_for(color: std.sys.ColorMode) -> Screen needs { std.sys.Env, std.
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Tty.Live, std.os.Argv, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Clock.Live, Status.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Tty.Live, std.os.Argv, std.os.Libc, std.tasks.PoolTasks } {
         std.sys.Process.ignore_sigpipe()
         try {
             let c = cli.Command.decode<Cli>(cli.matches(command_spec(), std.os.args())?, cli.ROOT_CMD)?
             let color = std.sys.ColorMode.parse(c.color) ?? fail Error { message: "--color takes auto, always or never" }
-            let _ = std.sys.Stdio.write_out_or_broken_pipe(run(c, screen_for(color))?)?
+            let report = run(c, screen_for(color))?
+            Status.show("")
+            let _ = std.sys.Stdio.write_out_or_broken_pipe(report)?
             0
         } catch {
             Error { message, signal } => {
+                Status.show("")
                 if signal is .Some(found) { std.sys.Process.kill(std.sys.Process.pid().to_u64(), found.number()) ?? () }
                 std.sys.Stdio.eprintln("ghf: ${clean(message)}")
                 1
