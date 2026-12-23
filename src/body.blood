@@ -1,0 +1,74 @@
+namespace ghf
+
+priv fn check_parts(first: u8) -> str {
+    match first {
+        'a' => "assert abort"
+        'c' => "check catch capture_ compare confirm"
+        'e' => "expect ensure error equal exec"
+        'f' => "fail fatal"
+        'm' => "must matches"
+        'p' => "panic"
+        'r' => "require raise refute"
+        's' => "should snapshot"
+        't' => "throw test"
+        'u' => "unreachable"
+        'v' => "verif validate"
+        _ => ""
+    }
+}
+
+priv fn is_check(code: Code, i: u64) -> bool {
+    if !code.is_kind(i, .Word) { return false }
+    let word = code.word_at(i)
+    for at in 0..word.len() {
+        if any_word(check_parts(std.text.ascii_lower(word[at])), { part => matches_any_case(word, at, part) }) { return true }
+    }
+    false
+}
+
+priv fn stops_on_error(code: Code, dialect: Dialect, i: u64) -> bool {
+    match dialect {
+        .Rust => code.is_at(i, "?") || code.is_any(i, "unwrap unwrap_err Err bail")
+        .Blood => code.is_at(i, "?")
+        .Zig | .Swift => code.is_at(i, "try")
+        .Script => code.is_at(i, "done")
+        .None | .CSharp | .Cpp | .D | .Elixir | .Go | .Jvm | .Lua | .Php | .Python | .Ruby => false
+    }
+}
+
+priv fn always_passes(code: Code, i: u64) -> bool {
+    let at = if code.is_at(i + 1, "!") { i + 2 } else { i + 1 }
+    let has_paren = code.is_at(at, "(")
+    let value = if has_paren { at + 1 } else { at }
+    if !code.is_any(value, "true True") { return false }
+    if code.is_at(i, "expect") {
+        if !code.is_at(value + 1, ")") { return false }
+        if code.is_at(value + 3, "toBeTruthy") { return true }
+        return code.is_any(value + 3, "toBe toEqual toStrictEqual") && code.is_any(value + 5, "true True") && code.is_at(value + 6, ")")
+    }
+    let ends = if has_paren { code.is_at(value + 1, ")") } else { code.starts_line(value + 1) || code.is_at(value + 1, "}") }
+    ends && code.is_any(i, "assert assertTrue assert_true IsTrue XCTAssertTrue EXPECT_TRUE ASSERT_TRUE True")
+}
+
+pub fn read_body(code: Code, dialect: Dialect, found: Found) -> Body {
+    if found.checks { return .Checks }
+    let checks: u64 = 0
+    let hollow = false
+    let is_empty = true
+    let calls: Vec<str> = []
+    for k in found.from..found.to {
+        if !code.is_at(k, "pass") && !code.is_at(k, ".") && !code.is_at(k, ";") { is_empty = false }
+        if is_check(code, k) {
+            checks += 1
+            if always_passes(code, k) { hollow = true }
+        } else if stops_on_error(code, dialect, k) {
+            checks += 1
+        } else if code.is_kind(k, .Word) && (code.is_at(k + 1, "(") || code.is_at(k + 1, "!") || dialect is .Ruby | .Elixir) {
+            calls.push(std.text.from_utf8_lossy(code.word_at(k)))
+        }
+        if checks > 1 { return .Checks }
+    }
+    if is_empty { return .Empty }
+    if hollow && checks == 1 { return .AlwaysPasses(calls) }
+    if checks > 0 { .Checks } else { .Unchecked(calls) }
+}
