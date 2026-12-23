@@ -17,17 +17,23 @@ priv fn find_script(code: Code, i: u64) -> Option<Found> {
     }
     if !code.is_at(open, "(") || !code.is_kind(open + 1, .Text) { return .None }
     let close = code.partners[open]
-    for k in open + 2..close {
-        let opens_body = code.is_at(k, "{") && (code.is_at(k - 1, ")") || code.is_at(k - 1, ">"))
-        if opens_body { return .Some(Found { role, start: i, name: open + 1, from: k + 1, to: code.partners[k], end: close, checks }) }
-        let is_arrow = code.is_at(k, ">") && code.is_at(k - 1, "=") && !code.is_at(k + 1, "{")
-        let is_function = code.is_at(k, "function") && code.is_at(k + 1, "(")
-        if is_arrow { return .Some(Found { role, start: i, name: open + 1, from: k + 1, to: close, end: close, checks }) }
-        if is_function && !code.is_at(code.partners[k + 1] + 1, "{") {
-            return .Some(Found { role, start: i, name: open + 1, from: code.partners[k + 1] + 1, to: close - 1, end: close, checks })
-        }
+    if find_callback(code, open + 2, close) is .Some(body) {
+        let (from, to) = body
+        return .Some(Found { role, start: i, name: open + 1, from, to, end: close, checks })
     }
     if role is .Skipped { .Some(Found { role, start: i, name: open + 1, from: close, to: close, end: close }) } else { .None }
+}
+
+priv fn find_callback(code: Code, from: u64, close: u64) -> Option<(u64, u64)> {
+    for k in from..close {
+        let opens_body = code.is_at(k, "{") && (code.is_at(k - 1, ")") || code.is_at(k - 1, ">"))
+        if opens_body { return .Some((k + 1, code.partners[k])) }
+        let is_arrow = code.is_at(k, ">") && code.is_at(k - 1, "=") && !code.is_at(k + 1, "{")
+        if is_arrow { return .Some((k + 1, close)) }
+        let is_function = code.is_at(k, "function") && code.is_at(k + 1, "(")
+        if is_function && !code.is_at(code.partners[k + 1] + 1, "{") { return .Some((code.partners[k + 1] + 1, close - 1)) }
+    }
+    .None
 }
 
 priv fn find_script_function(code: Code, i: u64) -> Option<Found> {

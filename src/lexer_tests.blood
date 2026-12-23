@@ -90,7 +90,14 @@ test "PHP strings and text blocks span lines" {
 test "text blocks may hold their own quotes" {
     assert count_lines("A.java", "String a = \"\"\"\n  \\\"\"\"\\\" /*\n  \"\"\";\n// yes\n") == (3, 1, 0)
     assert count_lines("a.cs", "var a = $$\"\"\"\n{(b ? @\"\"\"c\"\"\" : \"\")} /*\n\"\"\";\n// yes\n") == (3, 1, 0)
-    assert count_lines("a.kt", "val a = \"\"\"b\\\"\"\"\n// yes\n") == (1, 1, 0)
+    for path in ["a.kt", "a.fs"] { assert count_lines(path, "let a = \"\"\"C:\\\"\"\"\n// yes\n") == (1, 1, 0) }
+    assert count_lines("a.nim", "let a = \"\"\"C:\\\"\"\"\n# yes\n") == (1, 1, 0)
+}
+
+test "many holes on one line are read once" {
+    let line = "val a = listOf(${"\"$${b}\",".repeat(200_000)})\n// yes\n"
+    assert count_lines("a.kt", line) == (1, 1, 0)
+    assert count_lines("a.kt", "val a = \"${"$${b}".repeat(200_000)}\"\n// yes\n") == (1, 1, 0)
 }
 
 test "Elixir sigils keep what they hold" {

@@ -33,12 +33,20 @@ priv fn close_watcher(move watcher: std.sys.SignalWatcher) needs { std.sys.Signa
 priv fn read_some(mut child: std.sys.IoChild, mut into: std.bytes.Bytes) -> u64 needs { Stop } fails { Error } {
     loop {
         let got = try child.read_stdout_within(mut into, STOP_CHECK_NS)
-        if Stop.asked() is .Some(signal) { fail Error { message: "stopped", signal: .Some(signal) } }
+        obey_stop()?
         match got {
             .Ok(count) => return count
             .Err(e) => if !(e.kind is .TimedOut) { return 0 }
         }
     }
+}
+
+priv fn obey_stop() needs { Stop } fails { Error } {
+    if Stop.asked() is .Some(signal) { fail Error { message: "stopped", signal: .Some(signal) } }
+}
+
+priv fn wait_for(mut child: std.sys.IoChild) needs { Stop } fails { Error } {
+    while (child.wait_within(STOP_CHECK_NS) ?? .Some(.Unknown)) is .None { obey_stop()? }
 }
 
 priv fn launch(p: Program) -> std.sys.IoChild needs { std.sys.Process } fails { Error } {
@@ -69,6 +77,7 @@ pub fn run_program(p: Program) -> Finished needs { std.sys.Process, Stop } fails
     errdefer std.sys.IoChild.abort(move child)
     let output = std.bytes.Bytes.new()
     while read_some(mut child, mut output)? > 0 {}
+    wait_for(mut child)?
     finish(move child, move output)
 }
 
@@ -87,6 +96,7 @@ priv fn feed(mut unpacker: Unpacker, languages: Languages, p: Program) -> Finish
         unpacker.push(languages, chunk)?
         chunk.clear()
     }
+    wait_for(mut child)?
     finish(move child, std.bytes.Bytes.new())
 }
 
@@ -98,5 +108,17 @@ test "a program stops when ghf is told to" {
             let got = try run_program(Program { name: "sh", args: ["-c", script.clone()] })
             assert got is .Err(e) && e.signal is .Some(.Int)
         }
+    }
+}
+
+priv layer Stop.Soon: Stop needs { std.sys.Clock } {
+    let timer: std.time.Timer = std.time.Timer.start()
+    fn asked() -> Option<std.sys.Signal> { if timer.elapsed_ms() > 300 { .Some(.Int) } else { .None } }
+}
+
+test "a program that has closed its output can still be stopped" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, Stop.Soon } {
+        let got = try run_program(Program { name: "sh", args: ["-c", "exec 1>&- 2>&-; exec sleep 30"] })
+        assert got is .Err(e) && e.signal is .Some(.Int)
     }
 }

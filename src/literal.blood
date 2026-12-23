@@ -6,14 +6,25 @@ priv const MAX_PREFIX: u64 = 16
 pub struct HoleBudget {
     priv depth: u64
     priv steps: u64
+    priv line: u64
+    priv line_end: u64
 }
 
-pub fn HoleBudget.for_text(text: [u8]) -> HoleBudget { HoleBudget { depth: 0, steps: text.len() * MAX_HOLES } }
+pub fn HoleBudget.for_text(text: [u8]) -> HoleBudget { HoleBudget { depth: 0, steps: text.len() * MAX_HOLES, line: 0, line_end: 0 } }
+
+priv fn HoleBudget.end_of_line(mut b: HoleBudget, text: [u8], at: u64) -> u64 {
+    if at < b.line || at >= b.line_end {
+        b.line = at
+        b.line_end = line_end(text, at)
+    }
+    std.num.min(b.line_end, text.len())
+}
 
 pub fn literal_end(text: [u8], at: u64, strings: Strings, mut budget: HoleBudget) -> Option<u64> {
     match strings {
         .None | .Markup => .None
         .Quoted => quoted(text, at)
+        .RawTriple => if triple(text, at) is .Some(end) { .Some(end) } else { literal_end(text, at, .Triple, mut budget) }
         .Triple => {
             if matches_at(text, at, b"\"\"\"") { return .Some(escaped_block_end(text, at + 3, b"\"\"\"")) }
             if text[at] == '`' { .Some(escaped_end(text, at + 1, '`', .Ends)) } else { quoted(text, at) }
@@ -77,7 +88,7 @@ priv fn holed_end(text: [u8], from: u64, quote: u8, open: [u8], close: u8, strin
     let i = from
     while i < text.len() && text[i] != '\n' {
         if may_hold && matches_at(text, i, open) {
-            let line = text[..line_end(text, i)]
+            let line = text[..budget.end_of_line(text, i)]
             if hole_end(line, i + open.len(), close, strings, mut budget) is .Some(end) {
                 i = end
                 continue

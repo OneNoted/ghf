@@ -1,28 +1,30 @@
 namespace ghf
 
+priv const AFTER_MARKERS: str = "After AfterEach AfterTest AfterMethod TearDown TestCleanup"
+priv const TEARDOWN_NAMES: str = "tearDown tearDownWithError asyncTearDown teardown teardown_method"
+
 priv struct Teardown {
     from: u64
     to: u64
     body: Body
 }
 
-pub fn Body.then(move b: Body, after: Body) -> Body {
-    if after is .Checks { return .Checks }
-    let .Unchecked { calls: more, bare_calls: more_bare } = after else { return b }
+pub fn Body.join(move b: Body, other: Body) -> Body {
+    if other is .Checks { return .Checks }
+    let .Unchecked { calls: more, bare_calls: more_bare } = other else { return b }
     match move b {
         .Unchecked { calls, bare_calls } => {
             calls.append_cloned(more)
             bare_calls.append_cloned(more_bare)
             .Unchecked { calls: move calls, bare_calls: move bare_calls }
         }
-        .Empty => .Empty
-        .AlwaysPasses => .AlwaysPasses
+        .Empty | .AlwaysPasses => other.clone()
         .Checks => .Checks
     }
 }
 
 priv fn find_teardown(code: Code, dialect: Dialect, spot: Spot) -> Option<Teardown> {
-    let found = teardown_body(code, dialect, spot.i)?
+    let found = teardown_body(code, dialect, spot)?
     let body = read_body(code, dialect, found)
     let end = code.tokens.len()
     if spot.scope == end { return .Some(Teardown { from: 0, to: end, body }) }
@@ -30,28 +32,46 @@ priv fn find_teardown(code: Code, dialect: Dialect, spot: Spot) -> Option<Teardo
     .Some(Teardown { from: spot.scope, to, body })
 }
 
-priv fn teardown_body(code: Code, dialect: Dialect, i: u64) -> Option<Found> {
+priv fn teardown_body(code: Code, dialect: Dialect, spot: Spot) -> Option<Found> {
+    let i = spot.i
     match dialect {
         .Script | .Lua => {
             if !code.is_any(i, "afterEach after_each") || !code.is_at(i + 1, "(") { return .None }
-            .Some(braced(code, .Helper, i, i + 1))
+            let whole = braced(code, .Helper, i, i + 1)
+            let (from, to) = find_callback(code, i + 2, whole.end) ?? return .Some(whole)
+            .Some(Found { from, to, ..whole })
         }
         .Jvm | .Kotlin | .CSharp => {
-            if !code.is_any(i, "After AfterEach AfterTest AfterMethod TearDown TestCleanup") || !(code.follows(i, "@") || code.follows(i, "[")) { return .None }
-            .Some(braced(code, .Helper, i, code.block_from(i + 1)?))
+            let mark: str = if dialect is .CSharp { "[" } else { "@" }
+            if !code.is_at(i, mark) || !code.is_any(i + 1, AFTER_MARKERS) { return .None }
+            for k in i + 2..std.num.min(i + SIGNATURE_TOKENS, code.tokens.len()) {
+                let found = if dialect is .Kotlin { find_kotlin_function(code, k) } else { find_call_block(code, dialect, k) }
+                if found is .Some(_) { return found }
+            }
+            .None
         }
-        .Swift | .Php => {
-            if !code.is_any(i, "tearDown tearDownWithError") || !(code.follows(i, "func") || code.follows(i, "function")) { return .None }
-            .Some(braced(code, .Helper, i, code.block_from(i + 1)?))
+        .Swift | .Php => if code.is_any(i, TEARDOWN_NAMES) { find_call_block(code, dialect, i) } else { .None }
+        .Python => {
+            let name = if code.is_at(i, "async") { i + 2 } else { i + 1 }
+            if code.starts_line(i) && code.is_any(name, TEARDOWN_NAMES) { find_python(code, spot) } else { .None }
         }
-        .Python | .Ruby => {
-            if !code.starts_line(i) { return .None }
-            let name = if code.is_at(i, "async") { i + 2 } else if code.is_at(i, "def") { i + 1 } else { i }
-            if name == i && !(dialect is .Ruby) { return .None }
-            if !code.is_any(name, "tearDown asyncTearDown teardown teardown_method after") { return .None }
-            let end = code.indented_end(i + 1, code.tokens[i].column)
-            .Some(Found { role: .Helper, start: i, name, from: name + 1, to: end, end })
-        }
+        .Ruby => find_ruby_teardown(code, i)
         .None | .Blood | .Cpp | .D | .Elixir | .Go | .Rust | .Zig => .None
     }
+}
+
+priv fn find_ruby_teardown(code: Code, i: u64) -> Option<Found> {
+    let is_method = code.is_at(i, "def") && code.is_any(i + 1, TEARDOWN_NAMES)
+    if !code.starts_line(i) || !(is_method || code.is_any(i, "teardown after")) { return .None }
+    let end = code.indented_end(i + 1, code.tokens[i].column)
+    let from = if is_method { i + 2 } else { i + 1 }
+    if code.is_at(from, "(") { from = code.partners[from] + 1 }
+    if code.is_at(from, "{") { return .Some(braced(code, .Helper, i, from)) }
+    if code.is_at(from, "do") { from += 1 }
+    if code.is_at(from, "|") {
+        from += 1
+        while from < end && !code.is_at(from, "|") { from += 1 }
+        from += 1
+    }
+    .Some(Found { role: .Helper, start: i, name: i, from: std.num.min(from, end), to: end, end })
 }

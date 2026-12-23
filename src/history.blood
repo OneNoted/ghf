@@ -68,20 +68,17 @@ priv fn History.read(h: History, languages: Languages, commit: str, subfolder: s
     if !subfolder.is_empty() {
         let is_there = run_git(h.env, ["-C", h.folder.clone(), "rev-parse", "--verify", "--quiet", "--end-of-options", "$commit:$subfolder"])?.is_ok
         if !is_there { return Snapshot { within: subfolder.clone() } }
-        let rules: Vec<str> = ["-C", h.folder.clone(), "ls-tree", "--name-only", commit.clone(), "--"]
+        let rules: Vec<str> = ["-C", h.folder.clone(), "ls-tree", "-z", "--name-only", commit.clone(), "--"]
         rules.append_cloned(attribute_files_above(subfolder))
-        args.push(subfolder.clone())
-        for file in local_output(h.env, rules)?.lines() { args.push(file.clone()) }
+        let listed = run_git(h.env, rules)?
+        args.append_cloned(["--", subfolder.clone()])
+        for file in std.text.from_utf8_lossy(listed.output).split("\x00") {
+            if !file.is_empty() { args.push(file.clone()) }
+        }
     }
     let snapshot = unpack_program(languages, Program { name: "git", args, env: .Some(h.env.clone()) })?
     snapshot.focus(subfolder)
     snapshot
-}
-
-priv fn local_output(env: Vec<str>, args: Vec<str>) -> str needs { std.sys.Process, Stop } fails { Error } {
-    let finished = run_git(env, args)?
-    if !finished.is_ok { fail Error { message: finished.complaint.clone() } }
-    std.text.from_utf8_lossy(finished.output).trim()
 }
 
 priv fn local_git(env: Vec<str>, folder: str, args: Vec<str>) -> str needs { std.sys.Process, Stop } fails { Error } {
@@ -89,7 +86,7 @@ priv fn local_git(env: Vec<str>, folder: str, args: Vec<str>) -> str needs { std
     all.append_cloned(args)
     let finished = run_git(env, all)?
     if !finished.is_ok { fail Error { message: "$folder is not in a git repository, so it has no history" } }
-    std.text.from_utf8_lossy(finished.output).trim()
+    std.text.from_utf8_lossy(finished.output).split("\n")[0].clone()
 }
 
 priv fn find_local(env: Vec<str>, folder: str, name: str) -> Option<str> needs { std.sys.Process, Stop } fails { Error } {

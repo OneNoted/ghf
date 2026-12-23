@@ -80,11 +80,12 @@ pub fn Survey.of(files: Vec<FileReport>) -> Survey {
 
 priv fn judge(routine: Routine, helpers: Helpers, mut seen: Map<(u64, u64), u64>) -> Option<Reason> {
     if routine.role is .Skipped { return .Some(.NeverRuns) }
-    match routine.body {
-        .Empty => return .Some(.Empty)
-        .AlwaysPasses => return .Some(.AlwaysPasses)
-        .Unchecked { .. } => if !helpers.may_check(routine.body) { return .Some(.AssertsNothing) }
-        .Checks => {}
+    if !helpers.may_check(routine.body) && !helpers.may_check(routine.after) {
+        return .Some(match routine.body {
+            .Empty => .Empty
+            .AlwaysPasses => .AlwaysPasses
+            .Unchecked { .. } | .Checks => .AssertsNothing
+        })
     }
     let print = routine.fingerprint?
     let key = (routine.scope, print)

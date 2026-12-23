@@ -143,6 +143,12 @@ pub fn Code.statement_end(code: Code, from: u64) -> u64 {
     code.tokens.len() - 1
 }
 
+pub fn Code.item_end(code: Code, from: u64, close: u64) -> u64 {
+    let i = from
+    while i < close && !code.is_at(i, ",") { i = std.num.max(i, code.partners[i]) + 1 }
+    std.num.min(i, close)
+}
+
 pub fn Code.on_line_until(code: Code, from: u64, mark: [u8]) -> u64 {
     let i = from
     while i < code.tokens.len() && !code.starts_line(i) && !code.is_at(i, mark) { i += 1 }

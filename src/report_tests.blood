@@ -138,6 +138,8 @@ test "a useless test is not new because its file was renamed and edited" {
     let old = read_files([("tests/test_a.py", "def test_c():\n    pass\n")])
     let new = read_files([("tests/test_b.py", "x = 1\n\ndef test_c():\n    pass\n")])
     assert Change.between(old, new).useless.is_empty()
+    let both = read_files([("tests/test_z.py", "def test_c():\n    pass\n"), ("tests/test_b.py", "# new\ndef test_c():\n    pass\n")])
+    assert [each.path.clone() for each in Change.between(old, both).useless] == ["tests/test_b.py"]
 }
 
 test "tests in classes with braces on their own lines are told apart" {

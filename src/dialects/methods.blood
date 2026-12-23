@@ -1,7 +1,6 @@
 namespace ghf
 
 priv const SIGNATURE_TOKENS: u64 = 64
-pub const CONTROL_WORDS: str = "if for while switch catch return when synchronized using lock foreach elseif match try fixed else with var typeof nameof sizeof default super this base"
 
 priv fn find_method(code: Code, dialect: Dialect, spot: Spot) -> Option<Found> {
     let i = spot.i
@@ -28,8 +27,17 @@ priv fn find_method(code: Code, dialect: Dialect, spot: Spot) -> Option<Found> {
     .Some(found)
 }
 
+pub fn control_words(dialect: Dialect) -> str {
+    match dialect {
+        .Jvm => "if else for while switch catch try return synchronized super this assert"
+        .CSharp => "if else for foreach while switch catch try return when lock using fixed checked unchecked var typeof nameof sizeof default base this"
+        .Php => "if elseif else for foreach while switch catch try return match"
+        _ => "if else for foreach while switch catch try return synchronized with sizeof"
+    }
+}
+
 priv fn find_call_block(code: Code, dialect: Dialect, i: u64) -> Option<Found> {
-    if !code.is_kind(i, .Word) || code.is_any(i, CONTROL_WORDS) { return .None }
+    if !code.is_kind(i, .Word) || code.is_any(i, control_words(dialect)) { return .None }
     if code.follows(i, ".") || code.follows(i, "new") || code.follows(i, "@") { return .None }
     if (dialect is .Swift && !code.follows(i, "func")) || (dialect is .Php && !code.follows(i, "function")) { return .None }
     let k = code.partner(code.arguments_of(i)?) + 1

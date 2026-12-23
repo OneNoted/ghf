@@ -25,7 +25,7 @@ priv fn find_by_end(code: Code, dialect: Dialect, spot: Spot) -> Option<Found> {
     } else if code.is_at(from, "(") {
         from = code.partners[from] + 1
     }
-    let is_test = is_case || (dialect is .Ruby && spot.in_tests && matches_at(code.word_at(i + 1), 0, b"test_") && !takes_values(code, i + 2))
+    let is_test = is_case || (dialect is .Ruby && spot.in_tests && matches_at(code.word_at(i + 1), 0, b"test_") && !needs_values(code, i + 2) && !in_other_class(code, spot.scope))
     let found = Found { role: if is_test { .Test } else { .Helper }, start: i, name: if is_case { name } else { i + 1 }, from, to: end, end }
     let is_tagged = i >= 4 && code.is_at(i - 4, "@") && code.is_at(i - 1, "skip")
     if is_test && (code.is_at(i, "xit") || always_skips(code, from) || is_tagged) { found.role = .Skipped }
@@ -42,6 +42,30 @@ priv fn always_skips(code: Code, i: u64) -> bool {
     true
 }
 
-priv fn takes_values(code: Code, i: u64) -> bool {
-    if code.is_at(i, "(") { code.partners[i] > i + 1 } else { !code.starts_line(i) && code.is_kind(i, .Word) }
+priv fn in_other_class(code: Code, scope: u64) -> bool {
+    if !code.is_at(scope, "class") { return false }
+    let i = scope + 1
+    while i < code.tokens.len() && code.tokens[i].line == code.tokens[scope].line {
+        let word = std.text.ascii_lower_str(std.text.from_utf8_lossy(code.word_at(i)))
+        if word.contains("test") || word.contains("spec") { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn needs_values(code: Code, i: u64) -> bool {
+    let has_brackets = code.is_at(i, "(")
+    let close = if has_brackets { code.partners[i] } else { code.on_line_until(i, b";") }
+    let value = if has_brackets { i + 1 } else { i }
+    while value < close {
+        let end = code.item_end(value, close)
+        if !is_optional(code, value, end) { return true }
+        value = end + 1
+    }
+    false
+}
+
+priv fn is_optional(code: Code, from: u64, to: u64) -> bool {
+    if code.is_kind(from, .Mark) { return true }
+    code.is_at(from + 1, "=") || (code.is_at(from + 1, ":") && to > from + 2)
 }

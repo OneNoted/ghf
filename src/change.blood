@@ -64,6 +64,7 @@ pub fn Change.between(old: Reading, new: Reading) -> Change {
         old_reports.insert(path, i)
     }
     let moved: Set<u64> = Set.new()
+    let moved_paths: Set<str> = Set.new()
     let nothing = std.bytes.Bytes.new()
     let change = Change { lines: LineDelta {}, cases: case_delta(old.reports, new.reports), files: [], useless: [] }
     for report in new.reports {
@@ -80,6 +81,7 @@ pub fn Change.between(old: Reading, new: Reading) -> Change {
         }
         if source is .Some(i) {
             let _ = moved.insert(i)
+            let _ = moved_paths.insert(report.path.clone())
             change.record(report.path, old.reports[i].marks, after, report.marks, after)
         } else {
             change.record(report.path, [], nothing, report.marks, after)
@@ -93,9 +95,13 @@ pub fn Change.between(old: Reading, new: Reading) -> Change {
     change.files.sort_by { a, b => b.lines.size().cmp(a.lines.size()) }
     let known: Map<str, u64> = Map.new()
     for each in Survey.of(old.reports).useless { add_one(mut known, each.identity(if new_paths.contains_str(each.path) { each.path.clone() } else { "" })) }
-    for each in Survey.of(new.reports).useless {
-        let is_moved = !old_reports.contains_str(each.path)
-        if !take_one(mut known, each.identity(if is_moved { "" } else { each.path.clone() })) { change.useless.push(each.clone()) }
+    let found = Survey.of(new.reports).useless
+    for is_exact in [true, false] {
+        for each in found {
+            if moved_paths.contains_str(each.path) != is_exact { continue }
+            let path: str = if old_reports.contains_str(each.path) { each.path.clone() } else { "" }
+            if !take_one(mut known, each.identity(path)) { change.useless.push(each.clone()) }
+        }
     }
     change
 }

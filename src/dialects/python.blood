@@ -22,10 +22,33 @@ priv fn find_python(code: Code, spot: Spot) -> Option<Found> {
         let decorator = k + 1
         while code.is_at(decorator + 1, ".") { decorator += 2 }
         if code.is_at(decorator, "fixture") { found.role = .Helper }
-        if code.is_at(decorator, "skip") && found.role is .Test { found.role = .Skipped }
+        let never_runs = code.is_at(decorator, "skip") || (code.is_at(decorator, "parametrize") && skips_every_row(code, decorator + 1))
+        if never_runs && found.role is .Test { found.role = .Skipped }
         if code.is_any(decorator, "expectedFailure xfail") { found.checks = true }
     }
     .Some(found)
+}
+
+priv fn skips_every_row(code: Code, open: u64) -> bool {
+    if !code.is_at(open, "(") { return false }
+    let table = code.item_end(open + 1, code.partners[open]) + 1
+    if code.is_at(table, "argvalues") { table += 2 }
+    if !code.is_at(table, "[") && !code.is_at(table, "(") { return false }
+    let close = code.partners[table]
+    let row = table + 1
+    while row < close {
+        let end = code.item_end(row, close)
+        if !is_skipped_row(code, row, end) { return false }
+        row = end + 1
+    }
+    close > table + 1
+}
+
+priv fn is_skipped_row(code: Code, from: u64, to: u64) -> bool {
+    for i in from + 2..to {
+        if code.is_at(i, "skip") && code.is_at(i - 1, ".") && code.is_at(i - 2, "mark") { return true }
+    }
+    false
 }
 
 priv fn is_test_class(code: Code, scope: u64) -> bool {

@@ -66,7 +66,7 @@ test "an assertion has to be true as a whole to always pass" {
 
 test "a helper named like a test is not one" {
     assert survey_one("tests/conftest.py", "@pytest.fixture\ndef test_client():\n    return b()\n").tests == 0
-    assert survey_one("test/helper.rb", "def test_dir(*b)\n  c(b)\nend\n").tests == 0
+    assert survey_one("test/helper.rb", "def test_dir(b)\n  c(b)\nend\n").tests == 0
     assert survey_one("tests/ATest.php", "<?php\nclass Testable extends B {\n  public function testA(array $$c) { return $$this->a($$c); }\n}\n").tests == 0
     assert survey_one("test/a_test.rb", "should \"b\" do\n  assert c\nend\n").tests == 1
 }

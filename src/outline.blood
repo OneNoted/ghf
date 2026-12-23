@@ -19,6 +19,7 @@ pub struct Routine {
     pub scope: u64
     pub scope_header: u64
     pub body: Body
+    pub after: Body = .Empty
     pub fingerprint: Option<u64>
 }
 
@@ -71,7 +72,7 @@ pub fn outline(text: [u8], move source: Source, dialect: Dialect, path: str) -> 
     }
     for teardown in teardowns {
         for k in 0..routines.len() {
-            if starts[k] >= teardown.from && starts[k] < teardown.to { routines[k].body = std.mem.replace(mut routines[k].body, .Checks).then(teardown.body) }
+            if starts[k] >= teardown.from && starts[k] < teardown.to { routines[k].after = std.mem.replace(mut routines[k].after, .Empty).join(teardown.body) }
         }
     }
     routines
