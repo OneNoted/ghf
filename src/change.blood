@@ -68,7 +68,8 @@ pub fn Change.between(old: Reading, new: Reading) -> Change {
         let after: [u8] = new.snapshot.files[new_files.get_str(report.path) ?? continue].bytes.view_of()
         if old_reports.lookup_str(report.path) is .Some(i) {
             let before: [u8] = old.snapshot.files[old_files.get_str(report.path) ?? continue].bytes.view_of()
-            if !std.bytes.eq(before, after) { change.record(report.path, old.reports[i].marks, before, report.marks, after) }
+            if old.reports[i].place == report.place && std.bytes.eq(before, after) { continue }
+            change.record(report.path, old.reports[i].marks, before, report.marks, after)
             continue
         }
         let source: Option<u64> = .None

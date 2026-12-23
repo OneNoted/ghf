@@ -6,7 +6,7 @@ priv fn read_files(files: Vec<(str, str)>) -> Reading {
     let reports: Vec<FileReport> = []
     for each in files {
         let (path, text) = each
-        if FileReport.read(languages, path, text) is .Some(report) { reports.push(report.clone()) }
+        if FileReport.read(languages, Attributes {}, path, text) is .Some(report) { reports.push(report.clone()) }
         snapshot.files.push(SourceFile { path: path.clone(), bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(text)) })
     }
     Reading { snapshot, reports }

@@ -200,7 +200,7 @@ priv fn find_rust(text: [u8], code: Code, i: u64) -> Option<Found> {
         let open = if whole_file { i + 2 } else { i + 1 }
         if !is_at(text, code, open, b"[") || !is_at(text, code, open + 1, b"cfg") { return .None }
         let close = code.partners[open]
-        if !has_marker(text, code, open + 1, close, "test", b"(,") || has_marker(text, code, open + 1, close, "any not", b"(,") { return .None }
+        if !needs_test(text, code, open + 3, close - 1) { return .None }
         if whole_file { return .Some(Found { role: .Support, start: i, name: i, from: i, to: i, end: code.tokens.len() - 1 }) }
         let item = close + 1
         while is_at(text, code, item, b"#") { item = code.partners[item + 1] + 1 }
@@ -222,6 +222,17 @@ priv fn find_rust(text: [u8], code: Code, i: u64) -> Option<Found> {
     found.checks = has_marker(text, code, start, i, "should_panic", b"[") || returns_outcome(text, code, i + 2, open)
     if has_marker(text, code, start, i, "ignore", b"[") { found.role = .Skipped }
     .Some(found)
+}
+
+priv fn needs_test(text: [u8], code: Code, from: u64, to: u64) -> bool {
+    let i = from
+    while i < to {
+        let is_group = is_at(text, code, i + 1, b"(")
+        if !is_group && is_at(text, code, i, b"test") { return true }
+        if is_group && is_at(text, code, i, b"all") && needs_test(text, code, i + 2, code.partners[i + 1]) { return true }
+        i = if is_group { code.partners[i + 1] + 1 } else { i + 1 }
+    }
+    false
 }
 
 priv fn returns_outcome(text: [u8], code: Code, params: u64, open: u64) -> bool {
@@ -292,13 +303,47 @@ priv fn lua_end(text: [u8], code: Code, from: u64) -> u64 {
     code.tokens.len()
 }
 
+priv fn on_line_until(text: [u8], code: Code, from: u64, mark: [u8]) -> u64 {
+    let i = from
+    while i < code.tokens.len() && !code.starts_line(i) && !is_at(text, code, i, mark) { i += 1 }
+    i
+}
+
+priv fn find_script_function(text: [u8], code: Code, i: u64) -> Option<Found> {
+    if !is_kind(code, i, .Word) || is_any(text, code, i, "if for while switch catch with function async return") { return .None }
+    let next = i + 1
+    if is_at(text, code, next, b"(") {
+        let open = code.partners[next] + 1
+        if is_at(text, code, open, b":") { open = on_line_until(text, code, open, b"{") }
+        return if is_at(text, code, open, b"{") { .Some(braced(code, .Helper, i, open)) } else { .None }
+    }
+    let is_declared = i > 0 && is_any(text, code, i - 1, "const let var")
+    if is_declared && is_at(text, code, next, b":") { next = on_line_until(text, code, next, b"=") }
+    if !is_at(text, code, next, b"=") && !is_at(text, code, next, b":") { return .None }
+    let value = if is_at(text, code, next + 1, b"async") { next + 2 } else { next + 1 }
+    if is_at(text, code, value, b"function") { return .Some(braced(code, .Helper, i, block_from(text, code, value + 1)?)) }
+    let arrow = if is_at(text, code, value, b"(") { code.partners[value] + 1 } else { value + 1 }
+    if is_at(text, code, arrow, b":") { arrow = on_line_until(text, code, arrow, b"=") }
+    if !is_at(text, code, arrow, b"=") || !is_at(text, code, arrow + 1, b">") { return .None }
+    let body = arrow + 2
+    if is_at(text, code, body, b"{") { return .Some(braced(code, .Helper, i, body)) }
+    let end = expression_end(text, code, body)
+    .Some(Found { role: .Helper, start: i, name: i, from: body, to: end, end })
+}
+
+priv fn expression_end(text: [u8], code: Code, from: u64) -> u64 {
+    let i = from
+    while i < code.tokens.len() {
+        if is_kind(code, i, .Mark) && is_one_of(word_at(text, code, i)[0], b";,)]}") { return i }
+        if i > from && code.starts_line(i) && !is_kind(code, i, .Mark) && !is_kind(code, i - 1, .Mark) { return i }
+        if i > from && code.starts_line(i) && is_kind(code, i, .Word) && is_at(text, code, i - 1, b")") { return i }
+        i = std.num.max(i, code.partners[i]) + 1
+    }
+    i
+}
+
 priv fn find_script(text: [u8], code: Code, i: u64) -> Option<Found> {
-    if is_at(text, code, i, b"function") && is_kind(code, i + 1, .Word) {
-        return .Some(braced(code, .Helper, i + 1, block_from(text, code, i + 2)?))
-    }
-    if is_any(text, code, i, "const let var") && is_kind(code, i + 1, .Word) && is_at(text, code, i + 2, b"=") {
-        return .Some(braced(code, .Helper, i + 1, block_from(text, code, i + 3)?))
-    }
+    if find_script_function(text, code, i) is .Some(found) { return .Some(found) }
     if !is_any(text, code, i, "it test xit xtest specify") || follows(text, code, i, b".") { return .None }
     let role: Role = if is_any(text, code, i, "xit xtest") { .Skipped } else { .Test }
     let open = i + 1

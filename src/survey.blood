@@ -31,19 +31,13 @@ pub struct Survey {
     pub useless: Vec<UselessTest>
 }
 
-pub fn FileReport.read(languages: Languages, path: str, bytes: [u8]) -> Option<FileReport> {
-    let language = languages.detect(path, bytes)?
-    if has_bom(bytes) { return .Some(report_on(path, language, without_bom(bytes))) }
-    .Some(report_on(path, language, bytes))
-}
-
-priv fn report_on(path: str, language: LanguageId, text: [u8]) -> FileReport {
-    let place = Place.of_path(path, language.kind())
-    if !(place is .Docs | .Data) && is_generated(text) { place = .Vendored }
+pub fn FileReport.read(languages: Languages, attributes: Attributes, path: str, text: [u8]) -> Option<FileReport> {
+    let language = languages.detect(path, text)?
+    let place = Place.of_file(path, language.kind(), attributes.claims_for(path), text)
     let report = FileReport { path: path.clone(), language, place, lines: 0, counts: Counts {}, marks: [], routines: [] }
     let .Some(part) = place.part() else {
         report.lines = filled_lines(text)
-        return report
+        return .Some(move report)
     }
     let source = lex(text, language)
     let comments: Part = if language.kind() is .Prose | .Text { .Docs } else { .Comments }
@@ -59,7 +53,7 @@ priv fn report_on(path: str, language: LanguageId, text: [u8]) -> FileReport {
         if mark is .Some(found) { report.counts.count(found) }
     }
     report.lines = report.counts.total()
-    report
+    .Some(move report)
 }
 
 pub fn Survey.of(files: Vec<FileReport>) -> Survey {

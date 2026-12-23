@@ -108,7 +108,13 @@ priv fn Unpacker.take_entries(mut u: Unpacker, languages: Languages) fails { Err
                     u.snapshot.files[last].bytes.push_bytes(u.reader.buffer()[at..at + len])
                 }
             }
-            .EntryEnd => { u.entry = .Skip }
+            .EntryEnd => {
+                if u.entry is .Keep {
+                    let last = u.snapshot.files.len() - 1
+                    if has_bom(u.snapshot.files[last].bytes) { u.snapshot.files[last].bytes = without_bom(u.snapshot.files[last].bytes) }
+                }
+                u.entry = .Skip
+            }
         }
     }
 }
@@ -152,7 +158,7 @@ pub fn read_archive(languages: Languages, path: str) -> Snapshot needs { std.sys
 
 priv fn read_source(path: str, name: str) -> Option<SourceFile> needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read_regular_bounded(path, MAX_FILE_BYTES) ?? return .None
-    .Some(SourceFile { path: name.clone(), bytes: move bytes })
+    .Some(SourceFile { path: name.clone(), bytes: if has_bom(bytes) { without_bom(bytes) } else { move bytes } })
 }
 
 pub fn read_folder(languages: Languages, path: str) -> Snapshot needs { std.sys.Fs, std.tasks.Tasks } {
@@ -174,7 +180,11 @@ pub fn read_folder(languages: Languages, path: str) -> Snapshot needs { std.sys.
 }
 
 pub fn Snapshot.read_all(s: Snapshot, languages: Languages) -> Vec<FileReport> needs { std.tasks.Tasks } {
-    let found = std.tasks.par_map_dynamic(s.files, 8) { file => FileReport.read(languages, file.path, file.bytes) }
+    let attributes = Attributes {}
+    for file in s.files {
+        if file.path == ".gitattributes" { attributes = Attributes.parse(std.text.from_utf8_lossy(file.bytes)) }
+    }
+    let found = std.tasks.par_map_dynamic(s.files, 8) { file => FileReport.read(languages, attributes, file.path, file.bytes) }
     let reports: Vec<FileReport> = Vec.with_capacity(found.len())
     for each in move found {
         if move each is .Some(report) { reports.push(move report) }
@@ -227,6 +237,14 @@ test "a folder is only dropped when the whole archive is in it" {
     writer.write_entry(tar.Header.file("logo.png", 3), b"abc", mut packed)?
     writer.finish(mut packed)?
     assert unpack_in_pieces(packed, 512) == "tests/a.py=a\n"
+}
+
+test "UTF-16 text is stored as UTF-8" {
+    let packed: Vec<u8> = []
+    let writer = tar.Writer.with_options(tar.Options.raw())
+    writer.write_entry(tar.Header.file("r/a.txt", 8), b"\xFF\xFE\x0A\x4E\x0A\x00x\x00", mut packed)?
+    writer.finish(mut packed)?
+    assert unpack_in_pieces(packed, 512) == "a.txt=上\nx"
 }
 
 test "a cut-off archive is refused" {

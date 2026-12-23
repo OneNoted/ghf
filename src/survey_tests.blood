@@ -1,7 +1,7 @@
 namespace ghf
 
 priv fn survey_one(path: str, text: str) -> Survey {
-    let report = FileReport.read(Languages.new(), path, text) ?? return Survey { tests: 0, useless: [] }
+    let report = FileReport.read(Languages.new(), Attributes {}, path, text) ?? return Survey { tests: 0, useless: [] }
     Survey.of([report])
 }
 
@@ -10,7 +10,7 @@ priv fn reasons(path: str, text: str) -> Vec<Reason> {
 }
 
 priv fn test_lines(path: str, text: str) -> (u64, u64) {
-    let report = FileReport.read(Languages.new(), path, text) ?? return (0, 0)
+    let report = FileReport.read(Languages.new(), Attributes {}, path, text) ?? return (0, 0)
     (report.counts.of(.Code), report.counts.of(.Tests))
 }
 
@@ -25,6 +25,8 @@ test "tests written beside the code count as tests" {
 test "a compiled-only cfg is not a test" {
     assert test_lines("src/a.rs", "#[cfg(not(test))]\nfn a() {}\n#[cfg(any(test, unix))]\nfn b() {}\n") == (4, 0)
     assert test_lines("src/a.rs", "#[cfg(test)]\nuse std::fmt;\nfn b() {}\n") == (1, 2)
+    assert test_lines("src/a.rs", "#[cfg(all(test, not(windows)))]\nmod a {\n    fn b() {}\n}\n") == (0, 4)
+    assert test_lines("src/a.rs", "#[cfg(all(unix, any(test, b)))]\nfn b() {}\n") == (2, 0)
 }
 
 test "every language's tests are found" {
@@ -107,6 +109,24 @@ test "a Rust test can fail through what it returns" {
     assert reasons("src/a.rs", "#[test]\nfn a() -> Result<(), E> { b(); Ok(()) }\n") == [.AssertsNothing]
 }
 
+test "a script helper that checks counts for its tests" {
+    let helpers = [
+        "function help() { expect(b).toBe(1) }"
+        "const help = () => expect(b).toBe(1);"
+        "const help = (c: C): void => expect(b).toBe(1)"
+        "const help: Help = async c => { expect(b).toBe(1) }"
+        "const help = async function () { expect(b).toBe(1) }"
+        "class Page { help(): Promise<void> { expect(b).toBe(1) } }"
+        "class Page { help = () => { expect(b).toBe(1) } }"
+        "const page = { help: () => expect(b).toBe(1), other: 1 }"
+        "const page = { async help() { expect(b).toBe(1) } }"
+    ]
+    for helper in helpers {
+        let survey = survey_one("a.test.ts", "$helper\nit('a', () => { page.help() })\nit('b', () => { other() })\n")
+        assert "$helper ${std.text.join([each.name.clone() for each in survey.useless], ",")}" == "$helper 'b'"
+    }
+}
+
 test "a Lua helper that checks counts for its tests" {
     for helper in ["local function help() if a then b() end assert.is_true(c) end", "function M.help() assert(c) end", "local help = function() assert(c) end"] {
         assert reasons("test/a_spec.lua", "$helper\nit('a', function() M.help() end)\nit('b', function() b() end)\n") == [.AssertsNothing]
@@ -149,7 +169,7 @@ test "a file cut off anywhere can still be read" {
         let (path, text) = each
         for cut in 0..=text.len() {
             for part in [text[..cut].clone(), text[cut..].clone()] {
-                let report = FileReport.read(languages, path, part) ?? continue
+                let report = FileReport.read(languages, Attributes {}, path, part) ?? continue
                 assert Survey.of([report]).tests <= 2
             }
         }

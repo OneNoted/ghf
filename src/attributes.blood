@@ -1,0 +1,69 @@
+namespace ghf
+
+// What a repository says about its own files: https://github.com/github-linguist/linguist/blob/main/docs/overrides.md
+@derive(Copy)
+pub struct Claims {
+    pub generated: Option<bool> = .None
+    pub vendored: Option<bool> = .None
+    pub docs: Option<bool> = .None
+}
+
+@derive(Copy, Eq)
+priv enum Claim { Generated, Vendored, Docs }
+
+priv struct AttributeRule {
+    glob: walk.Glob
+    claim: Claim
+    value: Option<bool>
+}
+
+pub struct Attributes { priv rules: Vec<AttributeRule> = [] }
+
+pub fn Attributes.parse(text: str) -> Attributes {
+    let found = Attributes {}
+    for line in text.split("\n") {
+        let words = [word.clone() for word in line.replace("\t", " ").trim().split(" ") if !word.is_empty()]
+        if words.is_empty() || words[0].starts_with("#") || words[0].starts_with("[attr]") || words[0].starts_with("!") { continue }
+        for word in words.view_of()[1..] {
+            let (claim, value) = read_claim(word) ?? continue
+            found.rules.push(AttributeRule { glob: walk.Glob.parse(words[0]), claim, value })
+        }
+    }
+    found
+}
+
+priv fn read_claim(word: str) -> Option<(Claim, Option<bool>)> {
+    let equals = word.find("=") ?? word.len()
+    let is_off = word.starts_with("-") || word.ends_with("=false") || word.ends_with("=0")
+    let is_unset = word.starts_with("!")
+    let name = if word.starts_with("-") || is_unset { word[1..equals].clone() } else { word[..equals].clone() }
+    let claim: Claim = match name {
+        "linguist-generated" => .Generated
+        "linguist-vendored" => .Vendored
+        "linguist-documentation" => .Docs
+        _ => return .None
+    }
+    .Some((claim, if is_unset { .None } else { .Some(!is_off) }))
+}
+
+pub fn Attributes.claims_for(a: Attributes, path: str) -> Claims {
+    let claims = Claims {}
+    for rule in a.rules {
+        if !rule.glob.matches(path, .File) { continue }
+        match rule.claim {
+            .Generated => { claims.generated = rule.value }
+            .Vendored => { claims.vendored = rule.value }
+            .Docs => { claims.docs = rule.value }
+        }
+    }
+    claims
+}
+
+test "the last matching rule decides" {
+    let rules = Attributes.parse("# notes\n*.ts\tlinguist-generated text=auto\nsrc/*.ts -linguist-generated\nlib/** linguist-vendored=true\nold.c linguist-vendored=false\n")
+    assert rules.claims_for("web/a.ts").generated is .Some(true)
+    assert rules.claims_for("src/a.ts").generated is .Some(false)
+    assert rules.claims_for("lib/a/b.c").vendored is .Some(true)
+    assert rules.claims_for("lib/old.c").vendored is .Some(false)
+    assert rules.claims_for("a.c").vendored is .None
+}
