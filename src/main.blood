@@ -105,7 +105,7 @@ priv fn run(c: Cli, screen: Screen) -> str needs { std.sys.Fs, std.sys.Env, std.
     }
     let commits = load(languages, target, view)?
     let last = commits.pop() ?? fail Error { message: "there is nothing to read" }
-    if move (try commits.pop()) is .Ok(first) {
+    if move commits.try_pop() is .Some(first) {
         let commit: Option<str> = .Some("${first.short_id() ?? "start"}..${last.short_id() ?? "now"}")
         let change = Change.between(first.read_reports(languages), last.read_reports(languages))
         let h = Heading { title, detail, commit }

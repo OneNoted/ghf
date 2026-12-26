@@ -10,7 +10,7 @@ priv fn find_python(code: Code, spot: Spot) -> Option<Found> {
     let end = code.indented_end(from + 1, column)
     if code.is_kind(from + 1, .Text) && !code.is_at(from + 2, ".") { from += 1 }
     let found = Found { role: .Helper, start: first, name: i + 1, from: std.num.min(from + 1, end), to: end, end: end - 1 }
-    if !matches_at(code.word_at(i + 1), 0, b"test") || !spot.in_tests { return .Some(found) }
+    if !std.bytes.starts_with(code.word_at(i + 1), b"test") || !spot.in_tests { return .Some(found) }
     if spot.scope < code.tokens.len() && !is_test_class(code, spot.scope) { return .Some(found) }
     found.role = .Test
     let k = first

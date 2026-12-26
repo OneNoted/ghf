@@ -25,7 +25,7 @@ priv fn find_by_end(code: Code, dialect: Dialect, spot: Spot) -> Option<Found> {
     } else if code.is_at(from, "(") {
         from = code.partners[from] + 1
     }
-    let is_test = is_case || (dialect is .Ruby && spot.in_tests && matches_at(code.word_at(i + 1), 0, b"test_") && !needs_values(code, i + 2) && !in_other_class(code, spot.scope))
+    let is_test = is_case || (dialect is .Ruby && spot.in_tests && std.bytes.starts_with(code.word_at(i + 1), b"test_") && !needs_values(code, i + 2) && !in_other_class(code, spot.scope))
     let found = Found { role: if is_test { .Test } else { .Helper }, start: i, name: if is_case { name } else { i + 1 }, from, to: end, end }
     let is_tagged = i >= 4 && code.is_at(i - 4, "@") && code.is_at(i - 1, "skip")
     if is_test && (code.is_at(i, "xit") || always_skips(code, from) || is_tagged) { found.role = .Skipped }

@@ -139,13 +139,13 @@ pub fn Languages.detect(all: Languages, path: str, head: [u8]) -> Option<Languag
 priv const DOC_NAMES: str = "readme changelog changes history news contributing license licence unlicense copying authors contributors notice maintainers"
 
 pub fn is_doc_name(name: [u8]) -> bool {
-    any_word(DOC_NAMES) { each => matches_at(name, 0, each) && (name.len() == each.len() || name[each.len()] == '-') }
+    any_word(DOC_NAMES) { each => std.bytes.starts_with(name, each) && (name.len() == each.len() || name[each.len()] == '-') }
 }
 
 pub const SHEBANG_BYTES: u64 = 256
 
 pub fn Languages.of_shebang(all: Languages, head: [u8]) -> Option<LanguageId> {
-    if !matches_at(head, 0, b"#!") { return .None }
+    if !std.bytes.starts_with(head, b"#!") { return .None }
     let line = std.text.from_utf8_lossy(head[2..line_end(head, 0)])
     for word in line.split(" ") {
         let program = file_name(word.trim())

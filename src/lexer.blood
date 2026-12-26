@@ -112,7 +112,7 @@ pub fn Source.cover(mut s: Source, text: [u8], mut cursor: Cursor, end: u64, kin
     while cursor.at < stop {
         let newline = std.bytes.find_byte(text, cursor.at, stop, '\n')
         let last = s.lines.len() - 1
-        if s.lines[last] < kind && (kind is .Code || skip_space(text, cursor.at) < newline) { s.lines[last] = kind }
+        if s.lines[last] < kind && (kind is .Code || has_text(text[cursor.at..newline])) { s.lines[last] = kind }
         if newline == stop {
             cursor.at = stop
             return
@@ -130,7 +130,7 @@ priv fn Source.cover_page(mut s: Source, text: [u8], mut cursor: Cursor) {
     }
     while cursor.at < end {
         let stop = std.num.min(line_end(text, cursor.at), end)
-        if skip_space(text, cursor.at) < stop { s.take(text, mut cursor, stop, .Text, .Code) }
+        if has_text(text[cursor.at..stop]) { s.take(text, mut cursor, stop, .Text, .Code) }
         cursor.at = stop
         if stop < end {
             s.lines.push(.Blank)

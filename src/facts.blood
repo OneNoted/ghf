@@ -85,15 +85,13 @@ pub fn read_answer(answer: str) -> Facts fails { std.json.Bad, std.Malformed } {
     }
 }
 
-priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-
 pub fn plain_date(date: str) -> str {
     let parts = date.split("-")
     if parts.len() != 3 { return date.clone() }
-    let month = std.num.parse_u64(parts[1]) ?? return date.clone()
+    let month = std.num.parse_u8(parts[1]) ?? return date.clone()
     let day = std.num.parse_u64(parts[2]) ?? return date.clone()
     if month < 1 || month > 12 { return date.clone() }
-    "$day ${MONTHS[month - 1]} ${parts[0]}"
+    "$day ${std.time.month_short(month)} ${parts[0]}"
 }
 
 pub fn ago(seconds: i64) -> str {
@@ -128,6 +126,8 @@ test "GitHub's answer becomes facts" {
 
 test "dates and ages are easy to read" {
     assert plain_date("2026-12-01") == "1 Dec 2026"
+    assert plain_date("0042-2-03") == "3 Feb 0042"
+    assert plain_date("2026-13-01") == "2026-13-01"
     assert plain_date("soon") == "soon"
     let ages: Vec<i64> = [0 - 5, 59, 60, 7_200, 86_400, 70 * 86_400, 800 * 86_400]
     assert [ago(age) for age in ages] == ["just now", "just now", "1 minute ago", "2 hours ago", "1 day ago", "2 months ago", "2 years ago"]

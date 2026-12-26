@@ -8,7 +8,7 @@ priv fn find_go(code: Code, spot: Spot) -> Option<Found> {
     let open = code.block_from(name + 1)?
     let word = code.word_at(name)
     let is_test = spot.in_tests && ["Test", "Fuzz"].any({ prefix: str =>
-        matches_at(word, 0, prefix) && (word.len() == prefix.len() || !std.text.is_ascii_lower(word[prefix.len()]))
+        std.bytes.starts_with(word, prefix) && (word.len() == prefix.len() || !std.text.is_ascii_lower(word[prefix.len()]))
     }) && !code.is_at(name, "TestMain")
     let found = braced(code, if is_test { .Test } else { .Helper }, name, open)
     if is_test && code.is_at(open + 2, ".") && code.is_any(open + 3, "Skip Skipf SkipNow") { found.role = .Skipped }

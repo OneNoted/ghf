@@ -15,9 +15,9 @@ pub enum View {
 }
 
 pub fn parse_repo(text: str) -> Option<Repo> {
-    let slash = text.find("/") ?? return .None
-    let owner = text[..slash].clone()
-    let name = text[slash + 1..].clone()
+    let parts = text.split_once("/") ?? return .None
+    let owner = parts.before
+    let name = parts.after
     let owner_ok = !owner.is_empty() && owner.len() <= 39 && !owner.starts_with("-") && has_only(owner, "-")
     let name_ok = !name.is_empty() && name.len() <= 100 && name != "." && name != ".." && has_only(name, "-._")
     if owner_ok && name_ok { .Some(Repo { owner, name }) } else { .None }
@@ -43,18 +43,12 @@ pub fn parse_url(text: str) -> Option<(Repo, View)> fails { Error } {
         if rest.len() < text.len() { fail Error { message: "$text is not a GitHub address" } }
         return .None
     }
-    let end = rest.len()
-    for i in 0..rest.len() {
-        if is_one_of(rest.byte(i), b"?#") {
-            end = i
-            break
-        }
-    }
+    let end = std.bytes.find_any2(rest, '?', '#') ?? rest.len()
     let path: str = rest[11..end].clone()
     let parts = path.split("/")
     while !parts.is_empty() && parts[parts.len() - 1].is_empty() { parts.truncate(parts.len() - 1) }
     if parts.len() < 2 { fail Error { message: "$text is not a GitHub repository" } }
-    let name = if parts[1].ends_with(".git") { parts[1][..parts[1].len() - 4].clone() } else { parts[1].clone() }
+    let name = parts[1].strip_suffix(".git") ?? parts[1].clone()
     let repo = parse_repo("${parts[0]}/$name") ?? fail Error { message: "$text is not a GitHub repository" }
     if parts.len() == 2 { return .Some((repo, .Now)) }
     let encoded = std.text.join([part.clone() for part in parts.view_of()[2..]], "/")
@@ -68,11 +62,11 @@ pub fn parse_url(text: str) -> Option<(Repo, View)> fails { Error } {
 }
 
 pub fn View.parse(text: str) -> View fails { Error } {
-    let dots = text.find("..") ?? return .At(check_ref(text)?)
-    let from = check_ref(text[..dots].clone())?
-    let is_split = text[dots..].starts_with("...")
-    let end = if is_split { dots + 3 } else { dots + 2 }
-    let to = if end == text.len() { "HEAD" } else { check_ref(text[end..].clone())? }
+    let range = text.split_once("..") ?? return .At(check_ref(text)?)
+    let from = check_ref(range.before)?
+    let is_split = range.after.starts_with(".")
+    let end = if is_split { range.after[1..].clone() } else { range.after }
+    let to = if end.is_empty() { "HEAD" } else { check_ref(end)? }
     if is_split { .SinceSplit { from, to } } else { .Between { from, to } }
 }
 
@@ -120,6 +114,7 @@ test "GitHub addresses name a repository and a view" {
     assert read_url("https://www.github.com/a/b/commit/abc123?x=1") == "a/b at abc123"
     assert read_url("https://github.com/a/b/compare/v1...v2") == "a/b to v2 since it split from v1"
     assert read_url("https://github.com/a/b/compare/v1..v2") == "a/b from v1 to v2"
+    assert read_url("https://github.com/a/b/compare/v1...#changes") == "a/b to HEAD since it split from v1"
     assert read_url("https://github.com/a/b/tree/fix-%2312") == "a/b at fix-#12"
     assert read_url("https://github.com/a/b/tree/a%20b") == "refused"
     assert read_url("www.example.com") == "not an address"

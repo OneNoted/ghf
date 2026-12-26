@@ -258,7 +258,7 @@ pub fn here_document(text: [u8], at: u64, body: u64, strings: Strings) -> Option
     let line = body
     while line < text.len() {
         let to = line_end(text, line)
-        let from = if may_indent { std.num.min(skip_space(text, line), to) } else { line }
+        let from = if may_indent { skip_space(text[..to], line) } else { line }
         let closing = from + end - i
         let is_last = closing <= to && std.bytes.eq(text[from..closing], text[i..end])
         if is_last && (closing == to || (is_php && !is_word(text[closing]))) {
