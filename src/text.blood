@@ -1,7 +1,7 @@
 namespace ghf
 
 @inline
-pub fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+pub fn is_space(c: u8) -> bool { std.bytes.is_space(c) }
 
 @inline
 pub fn is_word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' || c >= 128 }
@@ -50,12 +50,14 @@ pub fn has_word(list: [u8], word: [u8]) -> bool {
 
 pub fn word_id(word: [u8]) -> u64 { std.hash.xxh64(word, 0) }
 
+pub fn has_text(part: [u8]) -> bool { !std.bytes.trim_ascii_start(part).is_empty() }
+
 pub fn filled_lines(text: [u8]) -> u64 {
     let lines: u64 = 0
     let at: u64 = 0
     while at < text.len() {
         let end = line_end(text, at)
-        if skip_space(text, at) < end { lines += 1 }
+        if has_text(text[at..end]) { lines += 1 }
         at = end + 1
     }
     lines
@@ -83,16 +85,16 @@ pub fn is_binary(bytes: [u8]) -> bool {
 }
 
 pub fn has_bom(bytes: [u8]) -> bool {
-    matches_at(bytes, 0, b"\xEF\xBB\xBF") || matches_at(bytes, 0, b"\xFF\xFE") || matches_at(bytes, 0, b"\xFE\xFF")
+    std.bytes.starts_with(bytes, b"\xEF\xBB\xBF") || std.bytes.starts_with(bytes, b"\xFF\xFE") || std.bytes.starts_with(bytes, b"\xFE\xFF")
 }
 
 pub fn without_bom(bytes: [u8]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(bytes.len())
-    if matches_at(bytes, 0, b"\xEF\xBB\xBF") {
+    if std.bytes.starts_with(bytes, b"\xEF\xBB\xBF") {
         out.push_bytes(bytes[3..])
         return out
     }
-    let little = matches_at(bytes, 0, b"\xFF\xFE")
+    let little = std.bytes.starts_with(bytes, b"\xFF\xFE")
     let i: u64 = 2
     while i + 1 < bytes.len() {
         let unit = utf16_unit(bytes, i, little)
@@ -115,6 +117,11 @@ pub fn without_bom(bytes: [u8]) -> std.bytes.Bytes {
 
 priv fn utf16_unit(bytes: [u8], at: u64, little: bool) -> u32 {
     if little { std.bytes.load_u16_le(bytes, at).to_u32() } else { std.bytes.load_u16_be(bytes, at).to_u32() }
+}
+
+test "blank lines include every ASCII space and the final line needs no newline" {
+    assert filled_lines(b" \t\r\n\x0B\x0C\n\n a\n b") == 2
+    assert filled_lines(b"\n\n \t") == 0
 }
 
 test "a file with a zero byte near its start is binary" {

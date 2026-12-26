@@ -28,7 +28,8 @@ priv const DOC_FOLDERS: str = "docs documentation man"
 priv const LOOSE_TEXT_FOLDERS: str = "doc docs documentation man prompts"
 
 pub fn says_what_files_are(folder: str) -> bool {
-    [TEST_FOLDERS, EXAMPLE_FOLDERS, LOOSE_TEXT_FOLDERS, FIXTURE_FOLDERS, VENDORED_FOLDERS].any { words: str => any_folder([folder.clone()], words) }
+    let lower = std.text.ascii_lower_str(folder)
+    [TEST_FOLDERS, EXAMPLE_FOLDERS, LOOSE_TEXT_FOLDERS, FIXTURE_FOLDERS, VENDORED_FOLDERS].any { words: str => has_word(words, lower) }
 }
 
 priv fn any_folder(folders: Vec<str>, words: str) -> bool {
@@ -46,14 +47,11 @@ priv fn ends_as_test(name: str) -> bool {
             return true
         }
     }
-    for ending in ["_test", "_tests", "_spec", "_unittest", "-test", "-tests", "-spec", ".test", ".tests", ".spec"] {
-        if name.ends_with(ending) { return true }
-    }
-    false
+    ["_test", "_tests", "_spec", "_unittest", "-test", "-tests", "-spec", ".test", ".tests", ".spec"].any { ending: str => name.ends_with(ending) }
 }
 
 priv fn ends_with_any(file: [u8], endings: str) -> bool {
-    any_word(endings) { ending => file.len() >= ending.len() && matches_at(file, file.len() - ending.len(), ending) }
+    any_word(endings) { ending => std.bytes.ends_with(file, ending) }
 }
 
 priv fn folders_of(path: str) -> Vec<str> {

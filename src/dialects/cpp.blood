@@ -8,7 +8,7 @@ priv fn find_cpp(code: Code, i: u64) -> Option<Found> {
     let name = if code.is_kind(i + 2, .Text) { i + 2 } else { close - 1 }
     let found = braced(code, .Test, name, close + 1)
     for k in i + 2..close {
-        if matches_at(code.word_at(k), 0, b"DISABLED_") { found.role = .Skipped }
+        if std.bytes.starts_with(code.word_at(k), b"DISABLED_") { found.role = .Skipped }
     }
     found.start = i
     .Some(found)

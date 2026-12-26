@@ -59,7 +59,8 @@ pub fn outline(text: [u8], move source: Source, dialect: Dialect, path: str) -> 
         while !ends.is_empty() && ends[ends.len() - 1] < spot.i { spot.floor = std.num.max(spot.floor, (ends.pop() ?? 0) + 1) }
         if skips_group(code, dialect, spot.i) is .Some(end) { skipped_until = std.num.max(skipped_until, end) }
         if find_teardown(code, dialect, spot) is .Some(teardown) { teardowns.push(teardown.clone()) }
-        if find_routine(code, dialect, spot) is .Some(found) {
+        if find_routine(code, dialect, spot) is .Some(routine) {
+            let found = routine
             if found.role is .Test && spot.i < skipped_until { found.role = .Skipped }
             routines.push(describe(code, dialect, spot.scope, found))
             starts.push(spot.i)

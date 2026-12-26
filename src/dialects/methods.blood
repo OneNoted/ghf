@@ -10,7 +10,7 @@ priv fn find_method(code: Code, dialect: Dialect, spot: Spot) -> Option<Found> {
         .Swift => code.declaration_start(i - 1)
         _ => code.item_start(i, spot.floor)
     }
-    let is_named_test = spot.in_tests && matches_at(code.word_at(i), 0, b"test")
+    let is_named_test = spot.in_tests && std.bytes.starts_with(code.word_at(i), b"test")
     let is_test = match dialect {
         .Jvm | .Kotlin => code.has_marker(start, i, "Test ParameterizedTest RepeatedTest TestFactory TestTemplate", b"@")
         .CSharp => code.has_marker(start, i, "Test Fact Theory TestCase TestMethod DataTestMethod", b"[,")

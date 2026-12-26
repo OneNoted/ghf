@@ -41,11 +41,7 @@ priv fn by_path(reading: Reading) -> Map<str, u64> {
     index
 }
 
-priv fn content_hash(bytes: [u8]) -> u64 {
-    let hash = std.hash.Xxh64.new(0)
-    hash.update(bytes)
-    hash.finish()
-}
+priv fn content_hash(bytes: [u8]) -> u64 { std.hash.xxh64(bytes, 0) }
 
 priv fn UselessTest.identity(u: UselessTest, path: str) -> str { "$path\n${u.scope_header}\n${u.name}" }
 
@@ -75,10 +71,9 @@ pub fn Change.between(old: Reading, new: Reading) -> Change {
             change.record(report.path, old.reports[i].marks, before, report.marks, after)
             continue
         }
-        let source: Option<u64> = .None
-        for i in movable.lookup(content_hash(after)) ?? [] {
-            if source is .None && !moved.contains(i) { source = .Some(i) }
-        }
+        let source: Option<u64> = if movable.get_view(content_hash(after)) is .Some(files) {
+            files.find { i => !moved.contains(i) }
+        } else { .None }
         if source is .Some(i) {
             let _ = moved.insert(i)
             let _ = moved_paths.insert(report.path.clone())
@@ -106,7 +101,9 @@ pub fn Change.between(old: Reading, new: Reading) -> Change {
     change
 }
 
-priv fn add_one(mut counts: Map<str, u64>, key: str) { counts.insert(key.clone(), (counts.lookup_str(key) ?? 0) + 1) }
+priv fn add_one(mut counts: Map<str, u64>, key: str) {
+    let _ = counts.update_or_insert_str(key, { => 1 }) { count => count += 1 }
+}
 
 priv fn take_one(mut counts: Map<str, u64>, key: str) -> bool {
     let left = counts.lookup_str(key) ?? 0
@@ -147,12 +144,16 @@ priv fn case_delta(old: Vec<FileReport>, new: Vec<FileReport>) -> Delta {
     let names: Map<str, i64> = Map.new()
     for file in old {
         for routine in file.routines {
-            if routine.role is .Test | .Skipped { names.insert(routine.name.clone(), (names.lookup_str(routine.name) ?? 0) - 1) }
+            if routine.role is .Test | .Skipped {
+                let _ = names.update_or_insert_str(routine.name, { => 0 - 1 }) { count => count -= 1 }
+            }
         }
     }
     for file in new {
         for routine in file.routines {
-            if routine.role is .Test | .Skipped { names.insert(routine.name.clone(), (names.lookup_str(routine.name) ?? 0) + 1) }
+            if routine.role is .Test | .Skipped {
+                let _ = names.update_or_insert_str(routine.name, { => 1 }) { count => count += 1 }
+            }
         }
     }
     let delta = Delta {}
