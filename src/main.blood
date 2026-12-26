@@ -1,6 +1,6 @@
 namespace ghf
 
-priv const VERSION: str = "0.3.0"
+priv const VERSION: str = "0.3.1"
 priv const AFTER_HELP: str = """
     Examples:
       ghf BurntSushi/ripgrep            line counts, and tests that look useless
