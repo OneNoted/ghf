@@ -3,6 +3,7 @@ namespace ghf
 priv const MAX_HOLES: u64 = 24
 priv const MAX_PREFIX: u64 = 16
 
+@derive(Copy)
 pub struct HoleBudget {
     priv depth: u64
     priv steps: u64
