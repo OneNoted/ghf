@@ -208,7 +208,7 @@ priv fn celebration(screen: Screen, tests: u64) -> str {
 
 priv fn left_out(screen: Screen, reports: Vec<FileReport>) -> str {
     let parts: Vec<(str, str)> = []
-    for (place, label) in [(Place.Data, "fixtures and data"), (Place.Vendored, "vendored or generated")] {
+    for (place, label) in [(Place.Data, "fixtures and data"), (Place.Vendored, "vendored"), (Place.Generated, "built or generated")] {
         let lines = left_out_lines(reports, place)
         if lines == 0 { continue }
         let text = if parts.is_empty() { "Not counted: $label ${grouped(lines)}" } else { "$label ${grouped(lines)}" }

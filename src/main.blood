@@ -10,7 +10,7 @@ priv const AFTER_HELP: str = """
       ghf . --tests                     every test that looks useless, with its location
 
     The total covers code, tests, comments, docs, examples and config, without blank lines.
-    Vendored and generated files, fixtures and bulk data are left out of it.
+    Vendored files, build output, generated files, fixtures and bulk data are left out.
 
     A test looks useless when nothing can make it run, it is empty, it always passes,
     it asserts nothing (even through its helpers), or it copies a test beside it.

@@ -37,7 +37,8 @@ priv struct FileJson {
 @derive(std.Json, Copy)
 priv struct NotCountedJson {
     fixtures_and_data: u64
-    vendored_or_generated: u64
+    vendored: u64
+    built_or_generated: u64
 }
 
 @derive(std.Json)
@@ -142,7 +143,7 @@ pub fn now_json(h: Heading, reports: Vec<FileReport>, survey: Survey, facts: Opt
         commit: h.commit.clone(),
         repository: if facts is .Some(found) { .Some(facts_json(found)) } else { .None },
         lines: lines_json(sum_of(reports)),
-        not_counted: NotCountedJson { fixtures_and_data: left_out_lines(reports, .Data), vendored_or_generated: left_out_lines(reports, .Vendored) },
+        not_counted: NotCountedJson { fixtures_and_data: left_out_lines(reports, .Data), vendored: left_out_lines(reports, .Vendored), built_or_generated: left_out_lines(reports, .Generated) },
         test_cases: survey.tests,
         useless: useless_json(survey.useless),
         languages: [LanguageJson { name: t.language.name(), files: t.files, lines: lines_json(t.counts) } for t in language_totals(reports)],

@@ -13,26 +13,26 @@ pub struct SourceFile {
 pub struct Snapshot {
     pub files: Vec<SourceFile> = []
     pub within: str = ""
-    priv attributes: Attributes = Attributes {}
+    priv rules: RepoRules = RepoRules {}
 }
 
 pub fn Snapshot.focus(mut s: Snapshot, folder: str) {
-    let rules = [i for i in 0..s.files.len() if file_name(s.files[i].path) == ".gitattributes"]
-    rules.sort_by { a, b => s.files[a].path.len().cmp(s.files[b].path.len()) }
-    for i in rules { s.attributes.add(folder_of(s.files[i].path), std.text.from_utf8_lossy(s.files[i].bytes)) }
+    let found = [i for i in 0..s.files.len() if is_rule_file(s.files[i].path)]
+    found.sort_by { a, b => s.files[a].path.len().cmp(s.files[b].path.len()) }
+    for i in found { s.rules.read(s.files[i].path, std.text.from_utf8_lossy(s.files[i].bytes)) }
     if folder.is_empty() { return }
     s.within = folder.clone()
     s.files.retain { file => file.path.starts_with(folder) }
     for file in mut s.files { file.path = file.path[folder.len()..].clone() }
 }
 
-priv fn folder_of(path: str) -> str { path[..path.len() - file_name(path).len()].clone() }
-
-pub fn attribute_files_above(folder: str) -> Vec<str> {
-    let files: Vec<str> = [".gitattributes"]
+pub fn rule_files_above(folder: str) -> Vec<str> {
+    let files: Vec<str> = [name.clone() for name in RULE_FILES]
     let from: u64 = 0
     while (try folder.find_from("/", from)) is .Ok(slash) {
-        if slash + 1 < folder.len() { files.push("${folder[..slash + 1]}.gitattributes") }
+        if slash + 1 < folder.len() {
+            for name in RULE_FILES { files.push("${folder[..slash + 1]}$name") }
+        }
         from = slash + 1
     }
     files
@@ -233,33 +233,48 @@ pub fn scan_folder(languages: Languages, path: str, committed: Vec<str>) -> Vec<
     let walker = walk.Walk.new(options)
     let found: Vec<(str, str)> = []
     let seen: Set<str> = Set.new()
-    let rules: Vec<(str, str)> = if within.is_empty() { [] } else { [(std.path.join(root, name), name.clone()) for name in attribute_files_above(within)] }
+    let rule_files: Vec<(str, str)> = if within.is_empty() { [] } else { [(std.path.join(root, name), name.clone()) for name in rule_files_above(within)] }
     while walker.next() is .Some(entry) {
         if !(entry.kind is .File) || !is_countable(languages, entry.rel) { continue }
         if seen.insert(entry.rel.clone()) { found.push((entry.path.clone(), "$within${entry.rel}")) }
     }
+    let folders: Map<str, bool> = Map.new()
     for name in committed {
-        if is_countable(languages, name) && seen.insert(name.clone()) { found.push((std.path.join(path, name), "$within$name")) }
+        if is_countable(languages, name) && seen.insert(name.clone()) && is_inside(mut folders, path, name) { found.push((std.path.join(path, name), "$within$name")) }
     }
     for file in found {
-        if file_name(file.1) == ".gitattributes" { rules.push(file.clone()) }
+        if is_rule_file(file.1) { rule_files.push(file.clone()) }
     }
-    rules.sort_by { a, b => a.1.len().cmp(b.1.len()) }
-    let attributes = Attributes {}
-    for (from, name) in rules {
-        if read_source(from) is .Some(bytes) { attributes.add(folder_of(name), std.text.from_utf8_lossy(bytes)) }
+    rule_files.sort_by { a, b => a.1.len().cmp(b.1.len()) }
+    let rules = RepoRules {}
+    for (from, name) in rule_files {
+        if read_source(from) is .Some(bytes) { rules.read(name, std.text.from_utf8_lossy(bytes)) }
     }
-    let read = std.tasks.par_map_dynamic(found, 8) { file => scan_file(languages, attributes, file.0, file.1) }
+    let read = std.tasks.par_map_dynamic(found, 8) { file => scan_file(languages, rules, file.0, file.1) }
     reports_within(within, move read)
 }
 
-priv fn scan_file(languages: Languages, attributes: Attributes, from: str, name: str) -> Option<FileReport> needs { std.sys.Fs } {
+priv fn is_inside(mut folders: Map<str, bool>, root: str, name: str) -> bool needs { std.sys.Fs } {
+    let from: u64 = 0
+    while (try name.find_from("/", from)) is .Ok(slash) {
+        let folder = name[..slash].clone()
+        if folders.lookup_str(folder) is .None {
+            let stat = try std.sys.Fs.lstat(std.path.join(root, folder))
+            folders.insert(folder.clone(), stat is .Ok(found) && found.kind is .Dir)
+        }
+        if !(folders.lookup_str(folder) ?? false) { return false }
+        from = slash + 1
+    }
+    true
+}
+
+priv fn scan_file(languages: Languages, rules: RepoRules, from: str, name: str) -> Option<FileReport> needs { std.sys.Fs } {
     let bytes = read_source(from)?
-    FileReport.read(languages, attributes, name, bytes)
+    FileReport.read(languages, rules, name, bytes)
 }
 
 pub fn Snapshot.read_all(s: Snapshot, languages: Languages) -> Vec<FileReport> needs { std.tasks.Tasks } {
-    reports_within(s.within, std.tasks.par_map_dynamic(s.files, 8) { file => FileReport.read(languages, s.attributes, "${s.within}${file.path}", file.bytes) })
+    reports_within(s.within, std.tasks.par_map_dynamic(s.files, 8) { file => FileReport.read(languages, s.rules, "${s.within}${file.path}", file.bytes) })
 }
 
 priv fn reports_within(within: str, move found: Vec<Option<FileReport>>) -> Vec<FileReport> {
@@ -277,14 +292,15 @@ priv fn reports_within(within: str, move found: Vec<Option<FileReport>>) -> Vec<
 test "a committed file counts even when .gitignore matches it" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks } {
         let paths = std.r#test.with_temp_dir("ghf") { folder =>
-            std.sys.Fs.make_dir_all(std.path.join(folder, ".git"))?
-            for each in [(".gitignore", "*.spec\n"), ("a.spec", "Name: a\n"), ("b.spec", "Name: b\n"), ("c.py", "x = 1\n")] {
+            for name in [".git", "real"] { std.sys.Fs.make_dir_all(std.path.join(folder, name))? }
+            std.sys.Fs.symlink("real", std.path.join(folder, "linked"))?
+            for each in [(".gitignore", "*.spec\n"), ("a.spec", "Name: a\n"), ("b.spec", "Name: b\n"), ("real/c.py", "x = 1\n")] {
                 let (name, text) = each
                 std.sys.write_text(std.path.join(folder, name), text)?
             }
-            [report.path.clone() for report in scan_folder(Languages.new(), folder, ["a.spec", "c.py", "gone.py"])]
+            [report.path.clone() for report in scan_folder(Languages.new(), folder, ["a.spec", "a.spec", "gone.py", "linked/c.py", "real/c.py"])]
         }?
-        assert paths == [".gitignore", "a.spec", "c.py"]
+        assert paths == [".gitignore", "a.spec", "real/c.py"]
     }
 }
 
@@ -368,8 +384,8 @@ test "a subfolder keeps the rules and the meaning of the folders above it" {
     snapshot.focus("tests/b/")
     let reports = provide { std.tasks.PoolTasks } { snapshot.read_all(Languages.new()) }
     assert [r.path.clone() for r in reports] == ["a.py", "c.py"]
-    assert [r.place for r in reports] == [Place.Tests, .Vendored]
-    assert attribute_files_above("a/b/") == [".gitattributes", "a/.gitattributes"]
+    assert [r.place for r in reports] == [Place.Tests, .Generated]
+    assert rule_files_above("a/b/") == [".gitattributes", ".gitignore", "a/.gitattributes", "a/.gitignore"]
 }
 
 test "text that would not fit in memory is refused" {
