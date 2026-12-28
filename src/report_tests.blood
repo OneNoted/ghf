@@ -6,7 +6,7 @@ priv fn read_files(files: Vec<(str, str)>) -> Reading {
     let reports: Vec<FileReport> = []
     for each in files {
         let (path, text) = each
-        if FileReport.read(languages, Attributes {}, path, text) is .Some(report) { reports.push(report.clone()) }
+        if FileReport.read(languages, RepoRules {}, path, text) is .Some(report) { reports.push(report.clone()) }
         snapshot.files.push(SourceFile { path: path.clone(), bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(text)) })
     }
     Reading { snapshot, reports }
@@ -18,6 +18,7 @@ priv fn sample() -> Reading {
         ("src/b.py", "x = 1\n"),
         ("tests/test_b.py", "def test_empty():\n    pass\n"),
         ("vendor/c.c", "int c;\n"),
+        ("dist/d.js", "let a = 1\nlet b = 2\n"),
         ("README.md", "# Hi\n\nHello.\n"),
         ("ci.yml", "# Runs the tests\na: 1\n"),
         ("logo.svg", "<svg/>\n"),
@@ -43,7 +44,7 @@ test "the report leads with code, tests and useless tests" {
          1 of 2 tests look useless (50%)
               1  empty           tests/test_b.py:1
 
-         Not counted: fixtures and data 1  vendored or generated 1
+         Not counted: fixtures and data 1  vendored 1  built or generated 2
 
         """
 }
@@ -175,6 +176,30 @@ test "a quiet repository names who did the most" {
     let facts = sample_facts()
     facts.this_week = 0
     assert render_facts(Screen {}, facts, 10_000_000).contains(" quiet this week   most by Ada Lovelace, 40\n")
+}
+
+test "an archived repository says since when" {
+    let facts = sample_facts()
+    facts.this_week = 0
+    facts.busiest = .None
+    facts.github = .Some(GithubFacts { stars: 1, issues: 0, pulls: 0, release: .None, archived: .Some("2023-12-13") })
+    let text = render_facts(Screen {}, facts, 10_000_000)
+    assert text.contains("\n archived since 13 Dec 2023\n") && !text.contains("quiet")
+}
+
+priv fn in_languages(count: u64) -> str {
+    let names = ["a.py", "b.rs", "c.go", "d.zig", "e.rb", "f.lua", "g.js", "h.ts", "i.c", "j.java", "k.swift", "l.kt"]
+    let files: Vec<(str, str)> = []
+    for i in 0..count { files.push((names[i].clone(), "x\n".repeat(if i == 0 { 1_000 } else { 20 - i }))) }
+    let reading = read_files(files)
+    let totals = language_totals(reading.reports)
+    language_bar(Screen { width: 1_000 }, totals, sum_of(reading.reports).total())
+}
+
+test "a few languages are all named and many are summed up" {
+    assert in_languages(3) == " ● Python 96%   ● Rust 2%   ● Go 2%\n\n"
+    assert !in_languages(10).contains("more") && in_languages(10).contains("● Java 1%")
+    assert in_languages(12).contains("● TypeScript 1%   4 more 4%\n")
 }
 
 test "a repository without useless tests gets confetti" {

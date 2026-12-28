@@ -1,7 +1,7 @@
 namespace ghf
 
 priv fn survey_one(path: str, text: str) -> Survey {
-    let report = FileReport.read(Languages.new(), Attributes {}, path, text) ?? return Survey { tests: 0, useless: [] }
+    let report = FileReport.read(Languages.new(), RepoRules {}, path, text) ?? return Survey { tests: 0, useless: [] }
     Survey.of([report])
 }
 
@@ -10,7 +10,7 @@ priv fn reasons(path: str, text: str) -> Vec<Reason> {
 }
 
 priv fn test_lines(path: str, text: str) -> (u64, u64) {
-    let report = FileReport.read(Languages.new(), Attributes {}, path, text) ?? return (0, 0)
+    let report = FileReport.read(Languages.new(), RepoRules {}, path, text) ?? return (0, 0)
     (report.counts.of(.Code), report.counts.of(.Tests))
 }
 
@@ -176,7 +176,7 @@ test "a file cut off anywhere can still be read" {
         let (path, text) = each
         for cut in 0..=text.len() {
             for part in [text[..cut].clone(), text[cut..].clone()] {
-                let report = FileReport.read(languages, Attributes {}, path, part) ?? continue
+                let report = FileReport.read(languages, RepoRules {}, path, part) ?? continue
                 assert Survey.of([report]).tests <= 2
             }
         }
@@ -229,8 +229,8 @@ test "a Catch2 test is named by its first argument" {
 
 test "a file too big to read is data" {
     let line = "x = 1\n"
-    let report = FileReport.read(Languages.new(), Attributes {}, "src/a.py", line.repeat(700_000))
+    let report = FileReport.read(Languages.new(), RepoRules {}, "src/a.py", line.repeat(700_000))
     assert report is .Some(found) && found.place is .Data && found.lines == 700_000
-    let vendored = FileReport.read(Languages.new(), Attributes {}, "vendor/a.py", line.repeat(700_000))
+    let vendored = FileReport.read(Languages.new(), RepoRules {}, "vendor/a.py", line.repeat(700_000))
     assert vendored is .Some(found) && found.place is .Vendored
 }

@@ -1,0 +1,111 @@
+namespace ghf
+
+@derive(Copy)
+pub struct Hints {
+    pub generated: Option<bool> = .None
+    pub vendored: Option<bool> = .None
+    pub docs: Option<bool> = .None
+    pub is_build_output: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Override { Generated, Vendored, Docs }
+
+priv struct AttributeRule {
+    folder: str
+    glob: walk.Glob
+    kind: Override
+    value: Option<bool>
+}
+
+pub struct RepoRules {
+    priv attributes: Vec<AttributeRule> = []
+    priv ignored: walk.Ignore = walk.Ignore.empty()
+}
+
+pub const RULE_FILES: [str; 2] = [".gitattributes", ".gitignore"]
+
+pub fn is_rule_file(path: str) -> bool { RULE_FILES.any { name: str => file_name(path) == name } }
+
+pub fn RepoRules.read(mut r: RepoRules, path: str, text: str) {
+    let folder = path[..path.len() - file_name(path).len()].clone()
+    if file_name(path) == ".gitignore" { r.ignored.add(folder.trim_matches("/"), text) } else { r.add_attributes(folder, text) }
+}
+
+priv fn RepoRules.add_attributes(mut r: RepoRules, folder: str, text: str) {
+    for line in text.split("\n") {
+        let words = [word.clone() for word in line.replace("\t", " ").trim().split(" ") if !word.is_empty()]
+        if words.is_empty() || words[0].starts_with("#") || words[0].starts_with("[attr]") || words[0].starts_with("!") { continue }
+        for word in words.view_of()[1..] {
+            let (kind, value) = read_override(word) ?? continue
+            r.attributes.push(AttributeRule { folder: folder.clone(), glob: walk.Glob.parse(words[0]), kind, value })
+        }
+    }
+}
+
+priv fn read_override(word: str) -> Option<(Override, Option<bool>)> {
+    let equals = word.find("=") ?? word.len()
+    let is_off = word.starts_with("-") || word.ends_with("=false") || word.ends_with("=0")
+    let is_unset = word.starts_with("!")
+    let name = if word.starts_with("-") || is_unset { word[1..equals].clone() } else { word[..equals].clone() }
+    let kind: Override = match name {
+        "linguist-generated" => .Generated
+        "linguist-vendored" => .Vendored
+        "linguist-documentation" => .Docs
+        _ => return .None
+    }
+    .Some((kind, if is_unset { .None } else { .Some(!is_off) }))
+}
+
+priv fn RepoRules.ignores_output(r: RepoRules, path: str) -> bool {
+    let end = output_folder_end(path) ?? return false
+    loop {
+        if r.ignored.ignored(path[..end], .Dir) { return true }
+        end = path.find_from("/", end + 1) ?? break
+    }
+    r.ignored.ignored(path, .File)
+}
+
+pub fn RepoRules.hints_for(r: RepoRules, path: str) -> Hints {
+    let hints = Hints { is_build_output: r.ignores_output(path) }
+    for rule in r.attributes {
+        if !path.starts_with(rule.folder) || !rule.glob.matches(path[rule.folder.len()..], .File) { continue }
+        match rule.kind {
+            .Generated => { hints.generated = rule.value }
+            .Vendored => { hints.vendored = rule.value }
+            .Docs => { hints.docs = rule.value }
+        }
+    }
+    hints
+}
+
+test "the last matching rule decides" {
+    let rules = RepoRules {}
+    rules.read(".gitattributes", "# notes\n*.ts\tlinguist-generated text=auto\nsrc/*.ts -linguist-generated\nlib/** linguist-vendored=true\nold.c linguist-vendored=false\n")
+    assert rules.hints_for("web/a.ts").generated is .Some(true)
+    assert rules.hints_for("src/a.ts").generated is .Some(false)
+    assert rules.hints_for("lib/a/b.c").vendored is .Some(true)
+    assert rules.hints_for("lib/old.c").vendored is .Some(false)
+    assert rules.hints_for("a.c").vendored is .None
+}
+
+test "rules apply from the folder they are in" {
+    let rules = RepoRules {}
+    rules.read(".gitattributes", "*.py linguist-generated\n")
+    rules.read("sub/.gitattributes", "/two.py -linguist-generated\n")
+    assert rules.hints_for("sub/one.py").generated is .Some(true)
+    assert rules.hints_for("sub/two.py").generated is .Some(false)
+    assert rules.hints_for("two.py").generated is .Some(true)
+}
+
+test "a build folder that the repository ignores holds build output" {
+    let rules = RepoRules {}
+    rules.read(".gitignore", "/build/\nout/*\n!out/keep.py\nlib/\nlocal/\n*.log\n")
+    rules.read("app/.gitignore", "target\n")
+    for path in ["build/a.java", "build/x/y/a.java", "out/a.py", "app/target/a.rs", "app/x/target/a.rs"] {
+        assert "$path ${rules.hints_for(path).is_build_output}" == "$path true"
+    }
+    for path in ["src/build/a.zig", "out/keep.py", "lib/a.py", "usr/local/bin/a.py", "target/a.rs", "src/a.log"] {
+        assert "$path ${rules.hints_for(path).is_build_output}" == "$path false"
+    }
+}

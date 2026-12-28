@@ -1,6 +1,6 @@
 namespace ghf
 
-priv const VERSION: str = "0.3.1"
+priv const VERSION: str = "0.3.2"
 priv const AFTER_HELP: str = """
     Examples:
       ghf BurntSushi/ripgrep            line counts, and tests that look useless
@@ -10,7 +10,7 @@ priv const AFTER_HELP: str = """
       ghf . --tests                     every test that looks useless, with its location
 
     The total covers code, tests, comments, docs, examples and config, without blank lines.
-    Vendored and generated files, fixtures and bulk data are left out of it.
+    Vendored files, build output, generated files, fixtures and bulk data are left out.
 
     A test looks useless when nothing can make it run, it is empty, it always passes,
     it asserts nothing (even through its helpers), or it copies a test beside it.
@@ -99,7 +99,7 @@ priv fn run(c: Cli, screen: Screen) -> str needs { std.sys.Fs, std.sys.Env, std.
         let env = git_env(.None)
         return scope {
             let asked = fork { ask_folder(path, env, wants_facts) }
-            let reports = scan_folder(languages, path)
+            let reports = scan_folder(languages, path, committed_files(path, env))
             show_now(c, screen, Heading { title, detail, commit: .None }, reports, std.tasks.Task.join_ok(move asked))
         }
     }
