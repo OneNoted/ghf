@@ -15,6 +15,7 @@ pub struct GithubFacts {
     pub issues: u64
     pub pulls: u64
     pub release: Option<str>
+    pub archived: Option<str> = .None
 }
 
 priv const WEEK: i64 = 604_800
@@ -71,19 +72,23 @@ pub fn read_answer(answer: str) -> Facts fails { std.json.Bad, std.Malformed } {
     let latest = std.time.parse_rfc3339(head.field("committedDate")?.as_str()?)?
     let created = repository.field("createdAt")?.as_str()?
     let release = repository.opt_field("latestRelease")?
+    let archived = repository.opt_str("archivedAt")?
     Facts {
         commits: head.field("history")?.field("totalCount")?.as_u64()?,
         this_week: head.field("week")?.field("totalCount")?.as_u64()?,
-        since: created[..created.find("T") ?? created.len()].clone(),
+        since: day_of(created),
         latest: latest.ns / 1_000_000_000,
         github: .Some(GithubFacts {
             stars: repository.field("stargazerCount")?.as_u64()?,
             issues: repository.field("issues")?.field("totalCount")?.as_u64()?,
             pulls: repository.field("pullRequests")?.field("totalCount")?.as_u64()?,
             release: if release is .Some(found) { .Some(found.field("tagName")?.as_str()?) } else { .None },
+            archived: if archived is .Some(at) { .Some(day_of(at)) } else { .None },
         }),
     }
 }
+
+priv fn day_of(moment: str) -> str { moment[..moment.find("T") ?? moment.len()].clone() }
 
 pub fn plain_date(date: str) -> str {
     let parts = date.split("-")
@@ -119,7 +124,9 @@ test "GitHub's answer becomes facts" {
     let answer = "{\"data\":{\"repository\":{\"stargazerCount\":7,\"createdAt\":\"2026-12-12T01:26:58Z\",\"issues\":{\"totalCount\":2},\"pullRequests\":{\"totalCount\":3},\"latestRelease\":null,\"defaultBranchRef\":{\"target\":{\"committedDate\":\"1970-01-01T00:01:00Z\",\"history\":{\"totalCount\":9},\"week\":{\"totalCount\":4}}}}}}"
     let facts = read_answer(answer)?
     assert facts.commits == 9 && facts.this_week == 4 && facts.latest == 60 && facts.since == "2026-12-12"
-    assert facts.github is .Some(found) && found.stars == 7 && found.issues == 2 && found.pulls == 3 && found.release is .None
+    assert facts.github is .Some(found) && found.stars == 7 && found.issues == 2 && found.pulls == 3 && found.release is .None && found.archived is .None
+    let closed = read_answer(answer.replace("\"stargazerCount\"", "\"archivedAt\":\"2023-12-13T17:04:39Z\",\"stargazerCount\""))?
+    assert closed.github is .Some(found) && found.archived is .Some(day) && day == "2023-12-13"
     let missing: Option<Facts> = try read_answer("{\"data\":{\"repository\":null}}")
     assert missing is .None
 }

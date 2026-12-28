@@ -21,9 +21,14 @@ test "a last line without a newline still counts" {
 
 test "comment markers inside strings are code" {
     assert count_lines("a.c", "char *a = \"/*\";\nint b;\n") == (2, 0, 0)
-    assert count_lines("a.go", "a := `\n// no\n\n`\n") == (4, 0, 0)
+    assert count_lines("a.go", "a := `\n// no\n\n`\n") == (3, 0, 1)
     assert count_lines("a.js", "let a = `$${b(`/*`)}`\nlet c = /[/*]\"/\nlet d\n") == (3, 0, 0)
     assert count_lines("a.sh", "echo $# '# no'\necho a#b\n# yes\n") == (2, 1, 0)
+}
+
+test "a blank line inside a string is still blank" {
+    assert count_lines("a.py", "a = '''b\n\n  \t\nc'''\n") == (2, 0, 2)
+    assert count_lines("a.sh", "cat <<EOF\n\na\n\nEOF\n") == (3, 0, 2)
 }
 
 test "Rust lifetimes and raw strings do not open strings" {
@@ -34,7 +39,7 @@ test "Rust lifetimes and raw strings do not open strings" {
 
 test "Blood strings may hold strings and span lines" {
     assert count_lines("a.blood", "let a = \"$${f(\"// no\")}\"\n// yes\n") == (1, 1, 0)
-    assert count_lines("a.blood", "let a = \"\"\"\n    // \"no\"\n\n    \"\"\"\nlet b = 1\n") == (5, 0, 0)
+    assert count_lines("a.blood", "let a = \"\"\"\n    // \"no\"\n\n    \"\"\"\nlet b = 1\n") == (4, 0, 1)
     assert count_lines("a.blood", "#!/usr/bin/env blood\n/// docs\nfn a() {}\n") == (1, 2, 0)
     assert count_lines("a.blood", "let a = '\"'\nlet b = r\"\\\"\n// yes\n") == (2, 1, 0)
 }
@@ -103,7 +108,7 @@ test "many holes on one line are read once" {
 test "blank lines cost no more than other lines" {
     let blank = "\n".repeat(1_000_000)
     assert count_lines("a.c", "/* a${blank}b */\nint c;\n") == (1, 2, 999_999)
-    assert count_lines("a.sh", "cat <<-A\n${blank}A\n") == (1_000_002, 0, 0)
+    assert count_lines("a.sh", "cat <<-A\n${blank}A\n") == (2, 0, 1_000_000)
     assert filled_lines("a${blank}b") == 2
 }
 

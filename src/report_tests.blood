@@ -177,6 +177,30 @@ test "a quiet repository names who did the most" {
     assert render_facts(Screen {}, facts, 10_000_000).contains(" quiet this week   most by Ada Lovelace, 40\n")
 }
 
+test "an archived repository says since when" {
+    let facts = sample_facts()
+    facts.this_week = 0
+    facts.busiest = .None
+    facts.github = .Some(GithubFacts { stars: 1, issues: 0, pulls: 0, release: .None, archived: .Some("2023-12-13") })
+    let text = render_facts(Screen {}, facts, 10_000_000)
+    assert text.contains("\n archived since 13 Dec 2023\n") && !text.contains("quiet")
+}
+
+priv fn in_languages(count: u64) -> str {
+    let names = ["a.py", "b.rs", "c.go", "d.zig", "e.rb", "f.lua", "g.js", "h.ts", "i.c", "j.java", "k.swift", "l.kt"]
+    let files: Vec<(str, str)> = []
+    for i in 0..count { files.push((names[i].clone(), "x\n".repeat(if i == 0 { 1_000 } else { 20 - i }))) }
+    let reading = read_files(files)
+    let totals = language_totals(reading.reports)
+    language_bar(Screen { width: 1_000 }, totals, sum_of(reading.reports).total())
+}
+
+test "a few languages are all named and many are summed up" {
+    assert in_languages(3) == " ● Python 96%   ● Rust 2%   ● Go 2%\n\n"
+    assert !in_languages(10).contains("more") && in_languages(10).contains("● Java 1%")
+    assert in_languages(12).contains("● TypeScript 1%   4 more 4%\n")
+}
+
 test "a repository without useless tests gets confetti" {
     let reading = read_files([("tests/test_a.py", "def test_a():\n    assert b()\n")])
     let h = Heading { title: "a", detail: .None, commit: .None }

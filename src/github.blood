@@ -127,7 +127,7 @@ pub fn github_facts(repo: Repo, credential: Option<Credential>) -> Option<Facts>
     let since = since_a_week_before(now())
     let counts = "issues(states:OPEN){totalCount} pullRequests(states:OPEN){totalCount}"
     let head = "defaultBranchRef{target{... on Commit{committedDate history{totalCount} week:history(since:\"$since\"){totalCount}}}}"
-    let query = "query{repository(owner:\"${repo.owner}\",name:\"${repo.name}\"){stargazerCount createdAt $counts latestRelease{tagName} $head}}"
+    let query = "query{repository(owner:\"${repo.owner}\",name:\"${repo.name}\"){stargazerCount createdAt archivedAt $counts latestRelease{tagName} $head}}"
     let question = std.json.encode(QuestionJson { query }).replace("\\", "\\\\").replace("\"", "\\\"")
     let input = "${curl_settings("https://api.github.com/graphql", "application/json", .Some(token.clone()))}data = \"$question\"\n"
     let args = ["-q", "--config", "-", "--silent", "--fail", "--proto", "=https", "--max-time", "5"]

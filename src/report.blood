@@ -7,7 +7,8 @@ pub struct Heading {
 }
 
 priv const BAR_WIDTH: u64 = 60
-priv const LEGEND_LANGUAGES: u64 = 5
+priv const LEGEND_LANGUAGES: u64 = 8
+priv const WHOLE_LEGEND: u64 = 10
 priv const LISTED_FILES: u64 = 8
 
 priv fn heading(screen: Screen, h: Heading) -> str {
@@ -88,7 +89,9 @@ pub fn render_facts(screen: Screen, facts: Facts, now: i64) -> str {
     if facts.people is .Some(people) { entries.push(counted(people, "person", "people")) }
     entries.append_cloned(["since ${plain_date(facts.since)}", "last one ${ago(now - facts.latest)}"])
     let out = flow(screen, plainly(entries), "   ")
-    let recent: Vec<str> = [if facts.this_week == 0 { "quiet this week" } else { "${grouped(facts.this_week)} this week" }]
+    let archived: Option<str> = if facts.github is .Some(found) { found.archived.clone() } else { .None }
+    let recent: Vec<str> = if archived is .Some(day) { ["archived since ${plain_date(day)}"] } else { [] }
+    if facts.this_week > 0 { recent.push("${grouped(facts.this_week)} this week") } else if recent.is_empty() { recent.push("quiet this week") }
     if facts.busiest is .Some((name, count)) {
         recent.push(if facts.this_week == 0 { "most by ${clean(name)}, ${grouped(count)}" } else { "${grouped(count)} by ${clean(name)}" })
     }
@@ -140,18 +143,18 @@ priv fn language_bar(screen: Screen, totals: Vec<LanguageTotal>, whole: u64) -> 
         drawn = until
     }
     let out: str = if screen.palette is .Plain { "" } else { "$bar\n" }
-    let shown = std.num.min(totals.len(), LEGEND_LANGUAGES)
+    let shows_all = totals.len() <= WHOLE_LEGEND
     let entries: Vec<(str, str)> = []
     let rest = whole
-    for total in totals.view_of()[..shown] {
-        let rounded = percent(total.counts.total(), whole)
-        if rounded == 0 { break }
-        let text = "${total.language.name()} $rounded%"
+    for total in totals {
+        let lines = total.counts.total()
+        if !shows_all && (entries.len() == LEGEND_LANGUAGES || percent(lines, whole) == 0) { break }
+        let text = "${total.language.name()} ${share(lines, whole)}"
         entries.push(("● $text", "${screen.tint(total.language.color(), "●")} $text"))
-        rest -= total.counts.total()
+        rest -= lines
     }
-    if entries.len() < totals.len() && percent(rest, whole) > 0 {
-        let text = "${totals.len() - entries.len()} more ${percent(rest, whole)}%"
+    if entries.len() < totals.len() {
+        let text = "${totals.len() - entries.len()} more ${share(rest, whole)}"
         entries.push((text.clone(), screen.faint(text)))
     }
     out.push(flow(screen, entries, "   "))

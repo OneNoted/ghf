@@ -219,7 +219,7 @@ priv fn repository_folder(path: str) -> Option<(str, str)> needs { std.sys.Fs } 
 }
 
 priv fn read_source(path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
-    as_text(std.sys.Fs.read_regular_bounded(path, MAX_FILE_BYTES) ?? return .None)
+    as_text(std.sys.Fs.read_regular_bounded_nofollow(path, MAX_FILE_BYTES) ?? return .None)
 }
 
 priv fn as_text(move bytes: std.bytes.Bytes) -> Option<std.bytes.Bytes> {
@@ -227,17 +227,22 @@ priv fn as_text(move bytes: std.bytes.Bytes) -> Option<std.bytes.Bytes> {
     if is_binary(bytes) { .None } else { .Some(move bytes) }
 }
 
-pub fn scan_folder(languages: Languages, path: str) -> Vec<FileReport> needs { std.sys.Fs, std.tasks.Tasks } {
+pub fn scan_folder(languages: Languages, path: str, committed: Vec<str>) -> Vec<FileReport> needs { std.sys.Fs, std.tasks.Tasks } {
     let (root, within) = repository_folder(path) ?? (path.clone(), "")
     let options = walk.Options { hidden: true, sorted: false, ..walk.Options.new([path.clone()]) }
     let walker = walk.Walk.new(options)
     let found: Vec<(str, str)> = []
+    let seen: Set<str> = Set.new()
     let rules: Vec<(str, str)> = if within.is_empty() { [] } else { [(std.path.join(root, name), name.clone()) for name in attribute_files_above(within)] }
     while walker.next() is .Some(entry) {
         if !(entry.kind is .File) || !is_countable(languages, entry.rel) { continue }
-        let file = (entry.path.clone(), "$within${entry.rel}")
-        if file_name(entry.rel) == ".gitattributes" { rules.push(file.clone()) }
-        found.push(file)
+        if seen.insert(entry.rel.clone()) { found.push((entry.path.clone(), "$within${entry.rel}")) }
+    }
+    for name in committed {
+        if is_countable(languages, name) && seen.insert(name.clone()) { found.push((std.path.join(path, name), "$within$name")) }
+    }
+    for file in found {
+        if file_name(file.1) == ".gitattributes" { rules.push(file.clone()) }
     }
     rules.sort_by { a, b => a.1.len().cmp(b.1.len()) }
     let attributes = Attributes {}
@@ -267,6 +272,20 @@ priv fn reports_within(within: str, move found: Vec<Option<FileReport>>) -> Vec<
     }
     reports.sort_by { a, b => a.path.cmp(b.path) }
     reports
+}
+
+test "a committed file counts even when .gitignore matches it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks } {
+        let paths = std.r#test.with_temp_dir("ghf") { folder =>
+            std.sys.Fs.make_dir_all(std.path.join(folder, ".git"))?
+            for each in [(".gitignore", "*.spec\n"), ("a.spec", "Name: a\n"), ("b.spec", "Name: b\n"), ("c.py", "x = 1\n")] {
+                let (name, text) = each
+                std.sys.write_text(std.path.join(folder, name), text)?
+            }
+            [report.path.clone() for report in scan_folder(Languages.new(), folder, ["a.spec", "c.py", "gone.py"])]
+        }?
+        assert paths == [".gitignore", "a.spec", "c.py"]
+    }
 }
 
 priv fn unpack_in_pieces(bytes: [u8], piece: u64) -> str {

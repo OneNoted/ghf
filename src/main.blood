@@ -1,6 +1,6 @@
 namespace ghf
 
-priv const VERSION: str = "0.3.1"
+priv const VERSION: str = "0.3.2"
 priv const AFTER_HELP: str = """
     Examples:
       ghf BurntSushi/ripgrep            line counts, and tests that look useless
@@ -99,7 +99,7 @@ priv fn run(c: Cli, screen: Screen) -> str needs { std.sys.Fs, std.sys.Env, std.
         let env = git_env(.None)
         return scope {
             let asked = fork { ask_folder(path, env, wants_facts) }
-            let reports = scan_folder(languages, path)
+            let reports = scan_folder(languages, path, committed_files(path, env))
             show_now(c, screen, Heading { title, detail, commit: .None }, reports, std.tasks.Task.join_ok(move asked))
         }
     }

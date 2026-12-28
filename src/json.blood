@@ -58,6 +58,7 @@ priv struct FactsJson {
     open_issues: Option<u64>
     open_pull_requests: Option<u64>
     latest_release: Option<str>
+    archived: Option<str>
 }
 
 @derive(std.Json)
@@ -131,6 +132,7 @@ priv fn facts_json(f: Facts) -> FactsJson {
         open_issues: if f.github is .Some(g) { .Some(g.issues) } else { .None },
         open_pull_requests: if f.github is .Some(g) { .Some(g.pulls) } else { .None },
         latest_release: if f.github is .Some(g) { g.release.clone() } else { .None },
+        archived: if f.github is .Some(g) { g.archived.clone() } else { .None },
     }
 }
 

@@ -112,7 +112,7 @@ pub fn Source.cover(mut s: Source, text: [u8], mut cursor: Cursor, end: u64, kin
     while cursor.at < stop {
         let newline = std.bytes.find_byte(text, cursor.at, stop, '\n')
         let last = s.lines.len() - 1
-        if s.lines[last] < kind && (kind is .Code || has_text(text[cursor.at..newline])) { s.lines[last] = kind }
+        if s.lines[last] < kind && has_text(text[cursor.at..newline]) { s.lines[last] = kind }
         if newline == stop {
             cursor.at = stop
             return
