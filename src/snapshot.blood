@@ -229,14 +229,15 @@ priv fn as_text(move bytes: std.bytes.Bytes) -> Option<std.bytes.Bytes> {
 
 pub fn scan_folder(languages: Languages, path: str, committed: Vec<str>) -> Vec<FileReport> needs { std.sys.Fs, std.tasks.Tasks } {
     let (root, within) = repository_folder(path) ?? (path.clone(), "")
-    let options = walk.Options { hidden: true, sorted: false, ..walk.Options.new([path.clone()]) }
+    let options = walk.Options { hidden: true, sorted: false, ..walk.Options.from_strs([path.clone()]) }
     let walker = walk.Walk.new(options)
     let found: Vec<(str, str)> = []
     let seen: Set<str> = Set.new()
     let rule_files: Vec<(str, str)> = if within.is_empty() { [] } else { [(std.path.join(root, name), name.clone()) for name in rule_files_above(within)] }
     while walker.next() is .Some(entry) {
-        if !(entry.kind is .File) || !is_countable(languages, entry.rel) { continue }
-        if seen.insert(entry.rel.clone()) { found.push((entry.path.clone(), "$within${entry.rel}")) }
+        let name = entry.rel.to_str() ?? continue
+        if !(entry.kind is .File) || !is_countable(languages, name) { continue }
+        if seen.insert(name.clone()) { found.push((entry.path.to_str() ?? continue, "$within$name")) }
     }
     let folders: Map<str, bool> = Map.new()
     for name in committed {

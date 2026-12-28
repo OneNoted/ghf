@@ -41,7 +41,9 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
 
       - name: Fetch packages
-        run: blood pkg fetch
+        run: |
+          grep -qF "refs/tags/v$(blood --version | cut -d' ' -f2)\"" package.lock || blood pkg update
+          blood pkg fetch
 
       - name: Check
         run: |
