@@ -16,7 +16,7 @@ pub fn Place.part(p: Place) -> Option<Part> {
 
 priv const VENDORED_FOLDERS: str = "vendor vendored vendors third_party third-party thirdparty 3rdparty 3rd_party 3rd-party external externals extern deps node_modules bower_components pods carthage godeps .yarn gtest gmock googletest"
 priv const BUILT_FOLDERS: str = "dist generated __generated__ cmakefiles .gradle .next .nuxt .svelte-kit .turbo .parcel-cache .angular .dart_tool __pycache__ .nyc_output htmlcov deriveddata _site"
-priv const OUTPUT_FOLDERS: str = "build builds out output outputs target bin obj debug release coverage site public classes run tmp logs _build .build .cache .output"
+priv const OUTPUT_FOLDERS: str = "build builds out output outputs target bin obj debug release coverage site public classes run tmp logs pkg _build .build .cache .output"
 priv const GENERATED_FILES: str = "cargo.lock package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock bun.lock deno.lock composer.lock gemfile.lock pipfile.lock poetry.lock uv.lock go.sum flake.lock mix.lock package.lock package.resolved configure aclocal.m4"
 priv const VENDORED_FILES: str = "gradlew gradlew.bat mvnw mvnw.cmd config.guess config.sub libtool.m4 cpplint.py sqlite3.c sqlite3.h catch.hpp doctest.h jquery.js"
 priv const GENERATED_ENDINGS: str = ".min.js .min.mjs .min.css .pb.go .pb.cc .pb.h _pb2.py _pb2_grpc.py .g.dart .freezed.dart .designer.cs .generated.cs .generated.ts .generated.json .lock.yml .js.map .css.map"
@@ -63,7 +63,15 @@ priv fn folders_of(path: str) -> Vec<str> {
     folders
 }
 
-pub fn in_output_folder(path: str) -> bool { any_folder(folders_of(path), OUTPUT_FOLDERS) }
+pub fn output_folder_end(path: str) -> Option<u64> {
+    let from: u64 = 0
+    while (try path.find_from("/", from)) is .Ok(slash) {
+        let folder = path[from..slash].clone()
+        if has_word(OUTPUT_FOLDERS, std.text.ascii_lower_str(folder)) { return .Some(slash) }
+        from = slash + 1
+    }
+    .None
+}
 
 priv fn in_test_folder(folders: Vec<str>) -> bool { any_folder(folders, TEST_FOLDERS) || folders.any({ folder => ends_as_test(folder) }) }
 

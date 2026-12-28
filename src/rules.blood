@@ -57,17 +57,17 @@ priv fn read_override(word: str) -> Option<(Override, Option<bool>)> {
     .Some((kind, if is_unset { .None } else { .Some(!is_off) }))
 }
 
-priv fn RepoRules.ignores(r: RepoRules, path: str) -> bool {
-    let from: u64 = 0
-    while (try path.find_from("/", from)) is .Ok(slash) {
-        if r.ignored.ignored(path[..slash], .Dir) { return true }
-        from = slash + 1
+priv fn RepoRules.ignores_output(r: RepoRules, path: str) -> bool {
+    let end = output_folder_end(path) ?? return false
+    loop {
+        if r.ignored.ignored(path[..end], .Dir) { return true }
+        end = path.find_from("/", end + 1) ?? break
     }
     r.ignored.ignored(path, .File)
 }
 
 pub fn RepoRules.hints_for(r: RepoRules, path: str) -> Hints {
-    let hints = Hints { is_build_output: in_output_folder(path) && r.ignores(path) }
+    let hints = Hints { is_build_output: r.ignores_output(path) }
     for rule in r.attributes {
         if !path.starts_with(rule.folder) || !rule.glob.matches(path[rule.folder.len()..], .File) { continue }
         match rule.kind {
@@ -100,12 +100,12 @@ test "rules apply from the folder they are in" {
 
 test "a build folder that the repository ignores holds build output" {
     let rules = RepoRules {}
-    rules.read(".gitignore", "/build/\nout/*\n!out/keep.py\nlib/\n*.log\n")
+    rules.read(".gitignore", "/build/\nout/*\n!out/keep.py\nlib/\nlocal/\n*.log\n")
     rules.read("app/.gitignore", "target\n")
     for path in ["build/a.java", "build/x/y/a.java", "out/a.py", "app/target/a.rs", "app/x/target/a.rs"] {
         assert "$path ${rules.hints_for(path).is_build_output}" == "$path true"
     }
-    for path in ["src/build/a.zig", "out/keep.py", "lib/a.py", "target/a.rs", "src/a.log"] {
+    for path in ["src/build/a.zig", "out/keep.py", "lib/a.py", "usr/local/bin/a.py", "target/a.rs", "src/a.log"] {
         assert "$path ${rules.hints_for(path).is_build_output}" == "$path false"
     }
 }
