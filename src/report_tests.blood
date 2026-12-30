@@ -206,9 +206,11 @@ test "a repository without useless tests gets confetti" {
     let reading = read_files([("tests/test_a.py", "def test_a():\n    assert b()\n")])
     let h = Heading { title: "a", detail: .None, commit: .None }
     let plain = render_now(Screen {}, h, reading.reports, Survey.of(reading.reports), "")
-    let party = render_now(Screen { is_terminal: true }, h, reading.reports, Survey.of(reading.reports), "")
-    assert plain.contains(" The only test looks worth keeping  0% useless\n")
-    assert party.split("\n").len() == plain.split("\n").len() + 3
+    let party = render_now(Screen { palette: .Basic, is_terminal: true }, h, reading.reports, Survey.of(reading.reports), "")
+    assert plain.contains("\n\n The only test does not look useless\n\n")
+    assert party.contains("The only test does not look useless\x1b[0m\x1b[0m  ")
+    let piped = render_now(Screen { palette: .Basic }, h, reading.reports, Survey.of(reading.reports), "")
+    assert party.split("\n").len() == piped.split("\n").len() + 2
 }
 
 test "a share says how small it is" {

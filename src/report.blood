@@ -181,7 +181,7 @@ priv fn flow(screen: Screen, entries: Vec<(str, str)>, gap: str) -> str {
 
 priv fn useless_summary(screen: Screen, survey: Survey) -> str {
     if survey.tests == 0 { return " No tests found.\n\n" }
-    if survey.useless.is_empty() { return celebration(screen, survey.tests) }
+    if survey.useless.is_empty() { return all_clear(screen, survey.tests) }
     let out = " ${screen.bold(screen.yellow(grouped(survey.useless.len())))} of ${counted(survey.tests, "test looks", "tests look")} useless (${precise_share(survey.useless.len(), survey.tests)})\n"
     for reason in REASONS {
         let label = reason.label()
@@ -199,11 +199,13 @@ priv fn useless_summary(screen: Screen, survey: Survey) -> str {
     out
 }
 
-priv fn celebration(screen: Screen, tests: u64) -> str {
-    let verdict = if tests == 1 { "The only test looks worth keeping" } else { "All ${grouped(tests)} tests look worth keeping" }
-    let line = " ${screen.bold(screen.green(verdict))}  ${screen.faint("0% useless")}\n"
-    if !screen.is_terminal { return "$line\n" }
-    "${confetti(screen, tests, 0)}${confetti(screen, tests, 1)}$line${confetti(screen, tests, 2)}\n"
+priv fn all_clear(screen: Screen, tests: u64) -> str {
+    let verdict = if tests == 1 { "The only test does not look useless" } else { "None of the ${grouped(tests)} tests look useless" }
+    let line = " ${screen.bold(screen.green(verdict))}"
+    let indent = verdict.str_width() + 3
+    let .Some(rows) = burst(screen, tests, std.num.max(screen.width, indent) - indent) else { return "$line\n\n" }
+    let margin = " ".repeat(indent)
+    "$margin${rows[0]}\n$line  ${rows[1]}\n$margin${rows[2]}\n\n"
 }
 
 priv fn left_out(screen: Screen, reports: Vec<FileReport>) -> str {

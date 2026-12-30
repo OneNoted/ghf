@@ -20,6 +20,8 @@ pub fn Screen.green(s: Screen, text: str) -> str { s.wrap("32", text) }
 
 pub fn Screen.yellow(s: Screen, text: str) -> str { s.wrap("33", text) }
 
+pub fn Screen.hue(s: Screen, pick: u64, text: str) -> str { s.wrap("${31 + pick % 6}", text) }
+
 priv fn Screen.wrap(s: Screen, code: str, text: str) -> str {
     if s.palette is .Plain || text.is_empty() { text.clone() } else { "\x1b[${code}m$text\x1b[0m" }
 }

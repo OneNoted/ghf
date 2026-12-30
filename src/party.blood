@@ -1,29 +1,80 @@
 namespace ghf
 
-priv const PIECES: [str; 8] = ["*", ".", "'", "o", "+", "~", "^", "`"]
-priv const PARTY_COLORS: [u32; 6] = [0xFF5F5F, 0xFFD75F, 0x5FFF87, 0x5FD7FF, 0xAF87FF, 0xFF87D7]
-priv const PARTY_WIDTH: u64 = 56
+priv const BURST_ROWS: u64 = 3
+priv const BURST_WIDTH: u64 = 26
+priv const LEAST_WIDTH: u64 = 10
+priv const THROWN: u64 = 400
 
-pub fn confetti(screen: Screen, seed: u64, row: u64) -> str {
-    let out: str = " "
-    let gap: u64 = 0
-    for x in 0..std.num.min(PARTY_WIDTH, std.num.max(screen.width, 12) - 2) {
-        let roll = std.hash.xxh64("$seed $row $x", 0)
-        if roll % 4 != 0 {
-            gap += 1
-            continue
-        }
-        out.push(" ".repeat(gap))
-        out.push(screen.tint(PARTY_COLORS[(roll >> 8) % PARTY_COLORS.len()], PIECES[(roll >> 16) % PIECES.len()]))
-        gap = 0
+// One character holds two by four dots: https://en.wikipedia.org/wiki/Braille_Patterns#Identifying,_naming_and_ordering
+priv const DOT_BITS: [u32; 8] = [0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80]
+priv const NO_DOTS: u32 = 0x2800
+
+pub fn burst(screen: Screen, seed: u64, room: u64) -> Option<Vec<str>> {
+    if room < LEAST_WIDTH || !screen.is_terminal || screen.palette is .Plain { return .None }
+    let width = std.num.min(room, BURST_WIDTH)
+    let cells = Vec.filled<u32>(BURST_ROWS * width, 0)
+    for (x, y) in thrown(seed, width * 2, BURST_ROWS * 4) {
+        cells[y / 4 * width + x / 2] |= DOT_BITS[y % 4 * 2 + x % 2]
     }
-    out.push("\n")
-    out
+    let rows: Vec<str> = []
+    for row in 0..BURST_ROWS {
+        let out: str = ""
+        let gap: u64 = 0
+        for column in 0..width {
+            let at = row * width + column
+            if cells[at] == 0 {
+                gap += 1
+                continue
+            }
+            let dots: str = ""
+            dots.push_scalar(NO_DOTS + cells[at])
+            out.push(" ".repeat(gap))
+            out.push(screen.hue(std.hash.xxh64("$seed colour $at", 0), dots))
+            gap = 0
+        }
+        rows.push(out)
+    }
+    .Some(rows)
 }
 
-test "confetti fits the terminal and differs from row to row" {
-    let screen = Screen { width: 40 }
-    for row in 0..20 { assert confetti(screen, 7, row).trim_end().str_width() <= 40 }
-    assert confetti(screen, 7, 0) == confetti(screen, 7, 0)
-    assert confetti(screen, 7, 0) != confetti(screen, 7, 1)
+priv fn thrown(seed: u64, width: u64, height: u64) -> Vec<(u64, u64)> {
+    let dots: Vec<(u64, u64)> = []
+    for i in 0..THROWN {
+        let roll = std.hash.xxh64("$seed dot $i", 0)
+        let x = roll % width
+        let y = (roll >> 32) % height
+        let is_in_cone = 5 * between(2 * y, height - 1) <= 10 + 3 * x
+        let spacing = 7 + 10 * x / width
+        if is_in_cone && !is_crowded(dots, x, y, spacing * spacing) { dots.push((x, y)) }
+    }
+    dots
+}
+
+priv fn is_crowded(dots: Vec<(u64, u64)>, x: u64, y: u64, spacing_squared: u64) -> bool {
+    for dot in dots {
+        let across = between(dot.0, x)
+        let down = between(dot.1, y)
+        if 16 * (across * across + down * down) < spacing_squared { return true }
+    }
+    false
+}
+
+priv fn between(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+test "confetti stays in its room and differs between repositories" {
+    let screen = Screen { palette: .Basic, is_terminal: true }
+    for room in 10..40 {
+        for (x, y) in thrown(41, room * 2, 12) { assert x < room * 2 && y < 12 }
+    }
+    assert burst(screen, 41, 26) == burst(screen, 41, 26)
+    assert burst(screen, 41, 26) != burst(screen, 42, 26)
+    assert burst(screen, 41, 9) is .None
+    assert burst(Screen { is_terminal: true }, 41, 26) is .None
+    assert burst(Screen { palette: .Basic }, 41, 26) is .None
+}
+
+test "confetti opens up from a point" {
+    for seed in 0..50 {
+        for (x, y) in thrown(seed, 52, 12) { assert x > 5 || (y >= 3 && y <= 8) }
+    }
 }
