@@ -148,17 +148,25 @@ priv fn ask_github(repo: Repo, credential: Option<Credential>) -> Option<Facts> 
     provide { Stop.Never } { github_facts(repo, credential) }
 }
 
-priv fn read_newest(languages: Languages, repo: Repo, credential: Option<Credential>) -> Commit needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, Status, Stop, std.os.Libc, std.tasks.Tasks } fails { Error } {
-    let history = History.open(git_env(.None), "sha1")?
-    defer history.remove()
-    let facts = scope {
+priv fn fetch_newest(history: History, repo: Repo, credential: Option<Credential>) -> Option<Facts> needs { std.sys.Env, std.sys.Process, std.sys.Clock, Status, Stop, std.tasks.Tasks } fails { Error } {
+    scope {
         let asked = fork { ask_github(repo, credential) }
         if (try history.fetch(repo, ["HEAD"], credential)) is .Err(e) {
             std.tasks.Task.cancel(move asked)
-            if e.signal is .None { let _ = resolve_commit(repo, "HEAD", credential)? }
             fail e.clone()
         }
         std.tasks.Task.join_ok(move asked)
+    }
+}
+
+priv fn read_newest(languages: Languages, repo: Repo, credential: Option<Credential>) -> Commit needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, Status, Stop, std.os.Libc, std.tasks.Tasks } fails { Error } {
+    let history = History.open(git_env(.None), "sha1")?
+    defer history.remove()
+    let facts = fetch_newest(history, repo, credential) catch {
+        e => {
+            if e.signal is .None { let _ = resolve_commit(repo, "HEAD", credential)? }
+            fail e
+        }
     }
     let id = local_git(history.env, history.folder, ["rev-parse", "FETCH_HEAD"])?
     Commit { snapshot: history.read(languages, id, "")?, id: .Some(id), facts }
