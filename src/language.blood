@@ -70,6 +70,7 @@ pub enum Dialect { None, Blood, CSharp, Cpp, D, Elixir, Go, Jvm, Kotlin, Lua, Ph
 pub struct Language {
     pub name: str
     pub kind: Kind = .Code
+    pub icon: str = ""
     pub color: u32 = 0x8B949E
     pub extensions: str = ""
     pub filenames: str = ""
@@ -86,6 +87,18 @@ pub fn LanguageId.name(id: LanguageId) -> str { LANGUAGES[id.raw].name.clone() }
 
 pub fn LanguageId.kind(id: LanguageId) -> Kind { LANGUAGES[id.raw].kind }
 
+pub fn LanguageId.icon(id: LanguageId) -> str {
+    let own = LANGUAGES[id.raw].icon.clone()
+    if !own.is_empty() { return own }
+    match id.kind() {
+        .Code => "\u{F121}"
+        .Config => "\u{E615}"
+        .Data => "\u{F1C0}"
+        .Prose => "\u{F405}"
+        .Text => "\u{E64E}"
+    }
+}
+
 pub fn LanguageId.color(id: LanguageId) -> u32 { LANGUAGES[id.raw].color }
 
 pub fn LanguageId.comments(id: LanguageId) -> Comments { LANGUAGES[id.raw].comments }
@@ -94,19 +107,15 @@ pub fn LanguageId.strings(id: LanguageId) -> Strings { LANGUAGES[id.raw].strings
 
 pub fn LanguageId.tests(id: LanguageId) -> Dialect { LANGUAGES[id.raw].tests }
 
-pub struct Languages {
-    priv extensions: Map<str, LanguageId>
-    priv filenames: Map<str, LanguageId>
-    priv interpreters: Map<str, LanguageId>
+priv struct Languages {
+    extensions: Map<str, LanguageId>
+    filenames: Map<str, LanguageId>
+    interpreters: Map<str, LanguageId>
 }
 
-priv fn add_words(mut map: Map<str, LanguageId>, words: str, id: LanguageId) {
-    for word in words.split(" ") {
-        if !word.is_empty() && !map.contains_str(word) { map.insert(word.clone(), id) }
-    }
-}
+priv const KNOWN: Languages = index_languages()
 
-pub fn Languages.new() -> Languages {
+priv fn index_languages() -> Languages {
     let all = Languages { extensions: Map.new(), filenames: Map.new(), interpreters: Map.new() }
     for raw in 0..LANGUAGES.len() {
         let id = LanguageId { raw }
@@ -118,22 +127,28 @@ pub fn Languages.new() -> Languages {
     all
 }
 
-pub fn Languages.of_path(all: Languages, path: str) -> Option<LanguageId> {
+priv fn add_words(mut map: Map<str, LanguageId>, words: str, id: LanguageId) {
+    for word in words.split(" ") {
+        if !word.is_empty() && !map.contains_str(word) { map.insert(word.clone(), id) }
+    }
+}
+
+pub fn LanguageId.of_path(path: str) -> Option<LanguageId> {
     let name = std.text.ascii_lower_str(file_name(path))
-    if all.filenames.lookup_str(name) is .Some(id) { return .Some(id) }
+    if KNOWN.filenames.lookup_str(name) is .Some(id) { return .Some(id) }
     let from: u64 = 1
     while (try name.find_from(".", from)) is .Ok(dot) {
-        if all.extensions.lookup_str(name[dot + 1..]) is .Some(id) { return .Some(id) }
+        if KNOWN.extensions.lookup_str(name[dot + 1..]) is .Some(id) { return .Some(id) }
         from = dot + 1
     }
     .None
 }
 
-pub fn Languages.detect(all: Languages, path: str, head: [u8]) -> Option<LanguageId> {
-    if all.of_path(path) is .Some(id) { return .Some(id) }
+pub fn LanguageId.detect(path: str, head: [u8]) -> Option<LanguageId> {
+    if LanguageId.of_path(path) is .Some(id) { return .Some(id) }
     let name = std.text.ascii_lower_str(file_name(path))
     if name.contains(".") { return .None }
-    if is_doc_name(name) { all.extensions.lookup_str("txt") } else { all.of_shebang(head) }
+    if is_doc_name(name) { KNOWN.extensions.lookup_str("txt") } else { LanguageId.of_shebang(head) }
 }
 
 priv const DOC_NAMES: str = "readme changelog changes history news contributing license licence unlicense copying authors contributors notice maintainers"
@@ -144,60 +159,54 @@ pub fn is_doc_name(name: [u8]) -> bool {
 
 pub const SHEBANG_BYTES: u64 = 256
 
-pub fn Languages.of_shebang(all: Languages, head: [u8]) -> Option<LanguageId> {
+pub fn LanguageId.of_shebang(head: [u8]) -> Option<LanguageId> {
     if !std.bytes.starts_with(head, b"#!") { return .None }
     let line = std.text.from_utf8_lossy(head[2..line_end(head, 0)])
     for word in line.split(" ") {
         let program = file_name(word.trim())
         if program.is_empty() || program == "env" || program.starts_with("-") || program.contains("=") { continue }
-        if all.interpreters.lookup_str(program) is .Some(id) { return .Some(id) }
-        return all.interpreters.lookup_str(program.trim_bytes { c => std.text.is_ascii_digit(c) || c == '.' })
+        if KNOWN.interpreters.lookup_str(program) is .Some(id) { return .Some(id) }
+        return KNOWN.interpreters.lookup_str(program.trim_bytes { c => std.text.is_ascii_digit(c) || c == '.' })
     }
     .None
 }
 
-pub fn file_name(path: str) -> str {
-    let slash = path.rfind("/") ?? return path.clone()
-    path[slash + 1..].clone()
-}
+pub fn file_name(path: str) -> str { std.path.file_name(path) ?? "" }
 
 test "each comment style has its own row in order" {
     for i in 0..COMMENT_RULES.len() { assert COMMENT_RULES[i].style.index() == i }
 }
 
-priv fn name_of(all: Languages, path: str) -> str {
-    let id = all.of_path(path) ?? return ""
+priv fn name_of(path: str) -> str {
+    let id = LanguageId.of_path(path) ?? return ""
     id.name()
 }
 
 test "a file's name decides its language" {
-    let all = Languages.new()
-    assert name_of(all, "src/main.rs") == "Rust"
-    assert name_of(all, "compiler/lex.blood") == "Blood"
-    assert name_of(all, "include/zlib.h") == "C"
-    assert name_of(all, "Dockerfile") == "Dockerfile"
-    assert name_of(all, "web/app.test.tsx") == "TSX"
-    assert name_of(all, "docs/README.MD") == "Markdown"
-    assert name_of(all, ".cursor/rules/style.mdc") == "Markdown"
-    assert name_of(all, "photo.png") == ""
+    assert name_of("src/main.rs") == "Rust"
+    assert name_of("compiler/lex.blood") == "Blood"
+    assert name_of("include/zlib.h") == "C"
+    assert name_of("Dockerfile") == "Dockerfile"
+    assert name_of("web/app.test.tsx") == "TSX"
+    assert name_of("docs/README.MD") == "Markdown"
+    assert name_of(".cursor/rules/style.mdc") == "Markdown"
+    assert name_of("photo.png") == ""
 }
 
 test "a doc without an extension is still read" {
-    let all = Languages.new()
     for path in ["README", "LICENSE", "LICENSE-MIT", "docs/CHANGELOG"] {
-        let found = all.detect(path, b"Hello\n")
+        let found = LanguageId.detect(path, b"Hello\n")
         assert found is .Some(id) && id.name() == "Text"
     }
-    assert all.detect("readmes", b"Hello\n") is .None
+    assert LanguageId.detect("readmes", b"Hello\n") is .None
 }
 
 test "scripts are recognized by their first line" {
-    let all = Languages.new()
-    let python = all.of_shebang(b"#!/usr/bin/env python3\n")
+    let python = LanguageId.of_shebang(b"#!/usr/bin/env python3\n")
     assert python is .Some(id) && id.name() == "Python"
-    let raku = all.of_shebang(b"#!/usr/bin/env perl6\n")
+    let raku = LanguageId.of_shebang(b"#!/usr/bin/env perl6\n")
     assert raku is .Some(id) && id.name() == "Raku"
-    let blood = all.of_shebang(b"#!/usr/bin/env -S blood run\n")
+    let blood = LanguageId.of_shebang(b"#!/usr/bin/env -S blood run\n")
     assert blood is .Some(id) && id.name() == "Blood"
-    assert all.of_shebang(b"plain text") is .None
+    assert LanguageId.of_shebang(b"plain text") is .None
 }

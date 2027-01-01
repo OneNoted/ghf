@@ -30,17 +30,28 @@ priv fn has_only(text: str, extra: str) -> bool {
     true
 }
 
-pub fn parse_url(text: str) -> Option<(Repo, View)> fails { Error } {
-    let rest = text.clone()
+priv fn without_scheme(text: str) -> str {
     for prefix in ["https://", "http://", "ssh://git@", "git@"] {
-        if rest.starts_with(prefix) {
-            rest = rest[prefix.len()..].clone()
-            break
-        }
+        if text.starts_with(prefix) { return text[prefix.len()..].clone() }
     }
+    text.clone()
+}
+
+priv fn expand_shared(address: str) -> str {
+    let path = address.strip_prefix("sharing.sh/") ?? return address.clone()
+    let short = path.strip_prefix("gh/") ?? return without_scheme(path)
+    let parts = short.split("/")
+    if parts.len() > 3 && parts[2] == "c" { parts[2] = "commit" }
+    "github.com/${std.text.join(parts, "/")}"
+}
+
+pub fn parse_url(text: str) -> Option<(Repo, View)> fails { Error } {
+    let address = without_scheme(text)
+    let has_scheme = address.len() < text.len()
+    let rest = expand_shared(address)
     if rest.starts_with("www.github.com/") { rest = rest[4..].clone() }
     if !rest.starts_with("github.com/") && !rest.starts_with("github.com:") {
-        if rest.len() < text.len() { fail Error { message: "$text is not a GitHub address" } }
+        if has_scheme { fail Error { message: "$text is not a GitHub address" } }
         return .None
     }
     let end = std.bytes.find_any2(rest, '?', '#') ?? rest.len()
@@ -122,6 +133,38 @@ test "GitHub addresses name a repository and a view" {
     assert read_url("https://github.com/a/b/issues") == "refused"
     assert read_url("https://gitlab.com/a/b") == "refused"
     assert read_url("a/b") == "not an address"
+}
+
+test "sharing.sh links lead to the same place as the GitHub address" {
+    for (short, long) in [
+        ("sharing.sh/gh/a/b", "github.com/a/b")
+        ("sharing.sh/gh/a/b/", "github.com/a/b")
+        ("sharing.sh/gh/a/b#install", "github.com/a/b")
+        ("sharing.sh/gh/a/c", "github.com/a/c")
+        ("sharing.sh/gh/a/b/c/abc1234", "github.com/a/b/commit/abc1234")
+        ("sharing.sh/gh/a/b/c/abc1234?diff-1f", "github.com/a/b/commit/abc1234")
+        ("sharing.sh/gh/a/b/commit/abc1234", "github.com/a/b/commit/abc1234")
+        ("sharing.sh/gh/a/b/tree/c/fix-%2312", "github.com/a/b/tree/c/fix-%2312")
+        ("sharing.sh/gh/a/b/releases/tag/v1", "github.com/a/b/releases/tag/v1")
+        ("sharing.sh/gh/a/b/compare/v1...v2", "github.com/a/b/compare/v1...v2")
+        ("sharing.sh/github.com/a/b/commit/abc1234", "github.com/a/b/commit/abc1234")
+        ("sharing.sh/www.github.com/a/b", "github.com/a/b")
+        ("sharing.sh/https://github.com/a/b/tree/dev", "github.com/a/b/tree/dev")
+    ] {
+        let expected = read_url(long)
+        assert expected.starts_with("a/")
+        assert read_url(short) == expected
+        assert read_url("https://$short") == expected
+    }
+}
+
+test "a sharing.sh link to something else is not a repository" {
+    for path in ["x/jack/20", "hf/a/b", "a/b", "gh/a", "gh/a/b/pr/12", "gh/a/b/b/main/x.rs?L3", "github.com/a/b/c/abc1234", ""] {
+        assert read_url("https://sharing.sh/$path") == "refused"
+    }
+    assert read_url("sharing.sh/x/jack/20") == "not an address"
+    assert read_url("sharing.sh.example.com/gh/a/b") == "not an address"
+    assert read_url("https://sharing.sh.example.com/gh/a/b") == "refused"
 }
 
 test "a range has two ends and a ref cannot be an option" {

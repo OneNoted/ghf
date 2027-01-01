@@ -16,6 +16,17 @@ pub fn Part.label(p: Part) -> str {
     }
 }
 
+pub fn Part.icon(p: Part) -> str {
+    match p {
+        .Code => "\u{F44F}"
+        .Tests => "\u{F499}"
+        .Comments => "\u{F41F}"
+        .Docs => "\u{F405}"
+        .Examples => "\u{F400}"
+        .Config => "\u{F423}"
+    }
+}
+
 @derive(Copy, Eq, Show)
 pub struct Counts { priv lines: [u64; 6] = [0u64; 6] }
 

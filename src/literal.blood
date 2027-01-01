@@ -105,8 +105,9 @@ priv fn holed_end(text: [u8], from: u64, quote: u8, open: [u8], close: u8, strin
 priv fn escaped_block_end(text: [u8], from: u64, close: [u8]) -> u64 {
     let i = from
     while i < text.len() {
+        i = std.bytes.find_byte2(text, i, text.len(), close[0], '\\')
         if matches_at(text, i, close) { return i + close.len() }
-        i += if text[i] == '\\' { 2 } else { 1 }
+        i += if i < text.len() && text[i] == '\\' { 2 } else { 1 }
     }
     text.len()
 }

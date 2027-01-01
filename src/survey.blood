@@ -34,8 +34,8 @@ pub struct Survey {
     pub useless: Vec<UselessTest>
 }
 
-pub fn FileReport.read(languages: Languages, rules: RepoRules, path: str, text: [u8]) -> Option<FileReport> {
-    let language = languages.detect(path, text)?
+pub fn FileReport.read(rules: RepoRules, path: str, text: [u8]) -> Option<FileReport> {
+    let language = LanguageId.detect(path, text)?
     let place = Place.of_file(path, language.kind(), rules.hints_for(path), text)
     if text.len() > MAX_SOURCE_BYTES && !(place is .Vendored | .Generated) { place = .Data }
     let report = FileReport { path: path.clone(), language, place, lines: 0, counts: Counts {}, marks: [], routines: [] }

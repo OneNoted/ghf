@@ -7,7 +7,7 @@ pub enum Palette { Plain, Basic, Full }
 pub struct Screen {
     pub palette: Palette = .Plain
     pub width: u64 = 80
-    pub is_terminal: bool = false
+    pub has_icons: bool = false
 }
 
 pub fn Screen.bold(s: Screen, text: str) -> str { s.wrap("1", text) }
@@ -19,8 +19,6 @@ pub fn Screen.red(s: Screen, text: str) -> str { s.wrap("31", text) }
 pub fn Screen.green(s: Screen, text: str) -> str { s.wrap("32", text) }
 
 pub fn Screen.yellow(s: Screen, text: str) -> str { s.wrap("33", text) }
-
-pub fn Screen.hue(s: Screen, pick: u64, text: str) -> str { s.wrap("${31 + pick % 6}", text) }
 
 priv fn Screen.wrap(s: Screen, code: str, text: str) -> str {
     if s.palette is .Plain || text.is_empty() { text.clone() } else { "\x1b[${code}m$text\x1b[0m" }
@@ -47,6 +45,8 @@ priv fn lifted(level: u32, brightest: u32) -> u32 {
 // The 256-colour cube: https://en.wikipedia.org/wiki/ANSI_escape_code#8-bit
 priv fn cube_step(level: u32) -> u32 { if level < 48 { 0 } else if level < 115 { 1 } else { (level - 35) / 40 } }
 
+pub fn Screen.icon(s: Screen, icon: str) -> str { if s.has_icons { "$icon  " } else { "" } }
+
 pub fn grouped(n: u64) -> str {
     let digits: str = "$n"
     let out: str = ""
@@ -72,7 +72,7 @@ pub fn pad_right(text: str, width: u64) -> str {
 pub fn clean(text: str) -> str {
     let out: str = ""
     for c in text.chars() {
-        let is_hidden = c < 32 || (c >= 127 && c < 160) || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x2069) || c == 0xFEFF
+        let is_hidden = std.text.is_term_hazard(c) || (c >= 0x200B && c <= 0x200D) || (c >= 0x2060 && c <= 0x2065) || c == 0xFEFF
         if is_hidden { out.push("?") } else { out.push_scalar(c) }
     }
     out
@@ -98,6 +98,7 @@ test "numbers are grouped and paths keep their end" {
 
 test "hidden characters cannot reach the terminal" {
     assert clean("a\x1b[31mb\u{202E}c") == "a?[31mb?c"
+    assert clean("a\u{61C}b\u{2028}c\u{200B}d\u{FEFF}e") == "a?b?c?d?e"
 }
 
 test "colours follow what the terminal can show" {

@@ -1,7 +1,7 @@
 namespace ghf
 
 priv fn count_lines(path: str, text: str) -> (u64, u64, u64) {
-    let id = Languages.new().of_path(path) ?? return (0, 0, 0)
+    let id = LanguageId.of_path(path) ?? return (0, 0, 0)
     let source = lex(text, id)
     let of_kind = [source.lines.count({ line => line == kind }) for kind in [LineKind.Code, LineKind.Comment, LineKind.Blank]]
     (of_kind[0], of_kind[1], of_kind[2])
@@ -35,6 +35,7 @@ test "Rust lifetimes and raw strings do not open strings" {
     assert count_lines("a.rs", "fn a<'a>(x: &'a str) {}\n// c\nlet q = '\"';\n// d\n") == (2, 2, 0)
     assert count_lines("a.rs", "let a = r#\"\n// no \"\n\"#;\n") == (3, 0, 0)
     assert count_lines("a.rs", "/* a /* b */ c */\nfn a() {}\n") == (1, 1, 0)
+    assert count_lines("a.ml", "(* a (*) b *) c *)\nlet x = 1\n(* d *)\n") == (1, 2, 0)
 }
 
 test "Blood strings may hold strings and span lines" {

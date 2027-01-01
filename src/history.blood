@@ -27,7 +27,7 @@ pub fn git_env(credential: Option<Credential>) -> Vec<str> needs { std.sys.Env }
 
 priv const LIST_LIMIT_MS: u64 = 10_000
 
-pub fn committed_files(folder: str, env: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Clock } {
+pub fn committed_files(folder: str, env: Vec<str>) -> Vec<str> needs { std.sys.Process } {
     let args: Vec<str> = ["-C", folder.clone(), "-c", "core.fsmonitor=false", "ls-files", "--stage", "-z"]
     regular_files(run_briefly(Program { name: "git", args, env: .Some(env.clone()) }, LIST_LIMIT_MS) ?? "")
 }
@@ -91,7 +91,7 @@ priv fn History.borrow(h: History, folder: str) needs { std.sys.Fs, std.sys.Proc
     h.write("objects/info", "alternates", "$objects\n")?
 }
 
-priv fn History.read(h: History, languages: Languages, commit: str, subfolder: str) -> Snapshot needs { std.sys.Process, Stop } fails { Error } {
+priv fn History.read(h: History, commit: str, subfolder: str) -> Snapshot needs { std.sys.Process, Stop } fails { Error } {
     let args: Vec<str> = ["-C", h.folder.clone(), "archive", "--format=tar", "--prefix=ghf/", commit.clone()]
     if !subfolder.is_empty() {
         let is_there = run_git(h.env, ["-C", h.folder.clone(), "rev-parse", "--verify", "--quiet", "--end-of-options", "$commit:$subfolder"])?.is_ok
@@ -104,7 +104,7 @@ priv fn History.read(h: History, languages: Languages, commit: str, subfolder: s
             if !file.is_empty() { args.push(file.clone()) }
         }
     }
-    let snapshot = unpack_program(languages, Program { name: "git", args, env: .Some(h.env.clone()) })?
+    let snapshot = unpack_program(Program { name: "git", args, env: .Some(h.env.clone()) })?
     snapshot.focus(subfolder)
     snapshot
 }
@@ -135,10 +135,10 @@ priv fn split_local(env: Vec<str>, folder: str, from: str, to: str) -> str needs
     std.text.from_utf8_lossy(finished.output).trim()
 }
 
-priv fn History.read_each(h: History, languages: Languages, ids: Vec<Option<str>>, subfolder: str) -> Vec<Commit> needs { std.sys.Process, Stop } fails { Error } {
+priv fn History.read_each(h: History, ids: Vec<Option<str>>, subfolder: str) -> Vec<Commit> needs { std.sys.Process, Stop } fails { Error } {
     let commits: Vec<Commit> = []
     for id in ids {
-        let snapshot = if id is .Some(commit) { h.read(languages, commit, subfolder)? } else { Snapshot {} }
+        let snapshot = if id is .Some(commit) { h.read(commit, subfolder)? } else { Snapshot {} }
         commits.push(Commit { id: id.clone(), snapshot: move snapshot })
     }
     commits
@@ -159,7 +159,7 @@ priv fn fetch_newest(history: History, repo: Repo, credential: Option<Credential
     }
 }
 
-priv fn read_newest(languages: Languages, repo: Repo, credential: Option<Credential>) -> Commit needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, Status, Stop, std.os.Libc, std.tasks.Tasks } fails { Error } {
+priv fn read_newest(repo: Repo, credential: Option<Credential>) -> Commit needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, Status, Stop, std.os.Libc, std.tasks.Tasks } fails { Error } {
     let history = History.open(git_env(.None), "sha1")?
     defer history.remove()
     let facts = fetch_newest(history, repo, credential) catch {
@@ -169,12 +169,12 @@ priv fn read_newest(languages: Languages, repo: Repo, credential: Option<Credent
         }
     }
     let id = local_git(history.env, history.folder, ["rev-parse", "FETCH_HEAD"])?
-    Commit { snapshot: history.read(languages, id, "")?, id: .Some(id), facts }
+    Commit { snapshot: history.read(id, "")?, id: .Some(id), facts }
 }
 
-pub fn read_github(languages: Languages, repo: Repo, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, Status, Stop, std.os.Libc, std.tasks.Tasks } fails { Error } {
+pub fn read_github(repo: Repo, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, Status, Stop, std.os.Libc, std.tasks.Tasks } fails { Error } {
     let credential = Credential.find()?
-    if view is .Now { return [read_newest(languages, repo, credential)?] }
+    if view is .Now { return [read_newest(repo, credential)?] }
     let ids: Vec<Option<str>> = match view {
         .Now => []
         .At { name } => [.Some(resolve_commit(repo, name, credential)?)]
@@ -192,10 +192,10 @@ pub fn read_github(languages: Languages, repo: Repo, view: View) -> Vec<Commit> 
         if id is .Some(commit) { known.push(commit.clone()) }
     }
     history.fetch(repo, known, credential)?
-    history.read_each(languages, ids, "")?
+    history.read_each(ids, "")?
 }
 
-pub fn read_local(languages: Languages, folder: str, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, Stop, std.os.Libc } fails { Error } {
+pub fn read_local(folder: str, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, Stop, std.os.Libc } fails { Error } {
     let env = git_env(.None)
     let ids: Vec<Option<str>> = match view {
         .Now => [.Some(resolve_local(env, folder, "HEAD")?)]
@@ -215,5 +215,5 @@ pub fn read_local(languages: Languages, folder: str, view: View) -> Vec<Commit> 
     let history = History.open(env, local_git(env, folder, ["rev-parse", "--show-object-format"])?)?
     defer history.remove()
     history.borrow(folder)?
-    history.read_each(languages, ids, subfolder)?
+    history.read_each(ids, subfolder)?
 }
