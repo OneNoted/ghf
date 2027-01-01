@@ -29,7 +29,7 @@ namespace ghf
         """
 )
 priv struct Cli {
-    @cli.Command(positional: true, value_name: "REPO", help: "owner/repo, a GitHub address, a folder or a .tar.gz file (default: .)") target: Option<str>
+    @cli.Command(positional: true, value_name: "REPO", help: "owner/repo, a GitHub or sharing.sh link, a folder or a .tar.gz file (default: .)") target: Option<str>
     @cli.Command(positional: true, value_name: "AT", help: "a branch, tag or commit, or two as FROM..TO (FROM...TO: since they split)") at: Option<str>
     @cli.Command(short: "n", value_name: "N", help: "show what the last N commits changed") last: Option<u64>
     @cli.Command(short: "t", help: "list every test that looks useless") tests: bool

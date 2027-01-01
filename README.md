@@ -35,7 +35,7 @@ ghf . v1.0..v2.0                  # what changed between two points
 ghf project.tar.gz                # an archive
 ```
 
-You can also paste a GitHub address, including links to a branch, tag, commit or comparison.
+You can also paste a link from GitHub, or a [sharing.sh](https://sharing.sh) link to GitHub. It can point to a repository, branch, tag, commit or comparison.
 
 | Option | Shows |
 |---|---|
