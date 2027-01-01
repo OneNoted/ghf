@@ -71,7 +71,7 @@ ghf reads tests without running them, so it can be wrong. Look at a test before 
 
 ![ghf --languages showing code, tests, comments, docs, examples and config for each language in ripgrep](assets/languages.png)
 
-Blank lines never count. Vendored files, build output, generated files, fixtures and data files are left out, and the last line of the report says how much that was. ghf respects `.gitignore`, and `linguist-generated`, `linguist-vendored` and `linguist-documentation` in `.gitattributes`. Its [list of 761 languages and file types](src/languages.blood) comes from [Linguist](https://github.com/github-linguist/linguist), which GitHub uses as well.
+Blank lines never count. Vendored files, build output, generated files, fixtures and data files are left out, and the last line of the report says how much that was. ghf respects `.gitignore`, and `linguist-generated`, `linguist-vendored` and `linguist-documentation` in `.gitattributes`. In your home folder, ghf also skips hidden folders such as `.cache` and `.cargo`, because other programs keep their files there. Its [list of 761 languages and file types](src/languages.blood) comes from [Linguist](https://github.com/github-linguist/linguist), which GitHub uses as well.
 
 ## Private repositories
 

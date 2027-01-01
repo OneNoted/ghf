@@ -4,7 +4,7 @@ namespace ghf
 @cli.Command(
     name: "ghf"
     about: "Count a repository's code, tests, comments and docs, and find its useless tests"
-    version: "0.4.0"
+    version: "0.4.1"
     after_help: """
         Examples:
           ghf BurntSushi/ripgrep            line counts, and tests that look useless
@@ -98,9 +98,12 @@ priv fn run(c: Cli, screen: Screen, breakdown: Breakdown) -> str needs { std.sys
     if view is .Now && target is .Folder(path) {
         let wants_facts = (c.json || !(c.tests || c.files || c.languages)) && (std.sys.Fs.exists(std.path.join(path, ".git")) ?? false)
         let env = git_env(.None)
+        let is_home = is_plain_home(path)
+        let detail: Option<str> = if is_home { .Some("without its hidden folders") } else { .None }
+        let skipped: Vec<walk.Glob> = if is_home { [walk.Glob.parse(HIDDEN_FOLDERS)] } else { [] }
         return scope {
             let asked = fork { ask_folder(path, env, wants_facts) }
-            let reports = scan_folder(path, committed_files(path, env))
+            let reports = scan_folder(path, committed_files(path, env), skipped)
             show_now(c, screen, breakdown, Heading { title, detail, commit: .None }, reports, std.tasks.Task.join_ok(move asked))
         }
     }

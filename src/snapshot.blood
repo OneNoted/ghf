@@ -42,6 +42,7 @@ pub const MAX_FILE_BYTES: u64 = 16_777_216
 priv const MAX_UNPACKED_BYTES: u64 = 17_179_869_184
 priv const MAX_KEPT_BYTES: u64 = 2_147_483_648
 priv const UNPACK_STEP: u64 = 1_048_576
+priv const STATUS_STEP: u64 = 5_000
 
 @derive(Copy, Eq)
 priv enum Packing { Unknown, Plain, Gzip }
@@ -227,31 +228,50 @@ priv fn as_text(move bytes: std.bytes.Bytes) -> Option<std.bytes.Bytes> {
     if is_binary(bytes) { .None } else { .Some(move bytes) }
 }
 
-pub fn scan_folder(path: str, committed: Vec<str>) -> Vec<FileReport> needs { std.sys.Fs, std.tasks.Tasks } {
+pub const HIDDEN_FOLDERS: str = "/.*/"
+
+pub fn is_plain_home(path: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let home = std.path.resolve(std.sys.home_dir() ?? return false) ?? return false
+    home == (std.path.resolve(path) ?? "") && repository_folder(path) is .None
+}
+
+pub fn scan_folder(path: str, committed: Vec<str>, skipped: Vec<walk.Glob>) -> Vec<FileReport> needs { std.sys.Fs, std.tasks.Tasks, Status } {
     let (root, within) = repository_folder(path) ?? (path.clone(), "")
-    let options = walk.Options { hidden: true, sorted: false, ..walk.Options.from_strs([path.clone()]) }
+    let options = walk.Options { hidden: true, sorted: false, excludes: skipped.clone(), ..walk.Options.from_strs([path.clone()]) }
     let walker = walk.Walk.new(options)
-    let found: Vec<(str, str)> = []
-    let seen: Set<str> = Set.new()
-    let rule_files: Vec<(str, str)> = if within.is_empty() { [] } else { [(std.path.join(root, name), name.clone()) for name in rule_files_above(within)] }
+    let found: Vec<str> = []
+    let looked: u64 = 0
     while walker.next() is .Some(entry) {
+        looked += 1
+        if looked % STATUS_STEP == 0 { Status.show(finding_line(looked)) }
         let name = entry.rel.to_str() ?? continue
-        if !(entry.kind is .File) || !is_countable(name) { continue }
-        if seen.insert(name.clone()) { found.push((entry.path.to_str() ?? continue, "$within$name")) }
+        if entry.kind is .File && is_countable(name) { found.push(name) }
     }
-    let folders: Map<str, bool> = Map.new()
-    for name in committed {
-        if is_countable(name) && seen.insert(name.clone()) && is_inside(mut folders, path, name) { found.push((std.path.join(path, name), "$within$name")) }
+    if !committed.is_empty() {
+        let seen: Set<str> = Set.new()
+        for name in found { let _ = seen.insert(name.clone()) }
+        let folders: Map<str, bool> = Map.new()
+        for name in committed {
+            if is_countable(name) && seen.insert(name.clone()) && is_inside(mut folders, path, name) { found.push(name.clone()) }
+        }
     }
-    for file in found {
-        if is_rule_file(file.1) { rule_files.push(file.clone()) }
+    let rule_files: Vec<(str, str)> = if within.is_empty() { [] } else { [(std.path.join(root, name), name.clone()) for name in rule_files_above(within)] }
+    for name in found {
+        if is_rule_file(name) { rule_files.push((std.path.join(path, name), "$within$name")) }
     }
     rule_files.sort_by { a, b => a.1.len().cmp(b.1.len()) }
     let rules = RepoRules {}
     for (from, name) in rule_files {
         if read_source(from) is .Some(bytes) { rules.read(name, std.text.from_utf8_lossy(bytes)) }
     }
-    let read = std.tasks.par_map_dynamic(found, 8) { file => scan_file(rules, file.0, file.1) }
+    let total = found.len()
+    let done = std.sync.Atomic.new(0u64)
+    let read = std.tasks.par_map_dynamic(found, 8) { name =>
+        let report = scan_file(rules, std.path.join(path, name), "$within$name")
+        let count = done.fetch_add(1, .Relaxed) + 1
+        if count % STATUS_STEP == 0 { Status.show(reading_line(count, total)) }
+        report
+    }
     reports_within(within, move read)
 }
 
@@ -271,7 +291,9 @@ priv fn is_inside(mut folders: Map<str, bool>, root: str, name: str) -> bool nee
 
 priv fn scan_file(rules: RepoRules, from: str, name: str) -> Option<FileReport> needs { std.sys.Fs } {
     let bytes = read_source(from)?
-    FileReport.read(rules, name, bytes)
+    let report = FileReport.read(rules, name, bytes)?
+    report.marks = []
+    .Some(move report)
 }
 
 pub fn Snapshot.read_all(s: Snapshot) -> Vec<FileReport> needs { std.tasks.Tasks } {
@@ -291,7 +313,7 @@ priv fn reports_within(within: str, move found: Vec<Option<FileReport>>) -> Vec<
 }
 
 test "a committed file counts even when .gitignore matches it" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, Status.Silent } {
         let paths = std.r#test.with_temp_dir("ghf") { folder =>
             for name in [".git", "real"] { std.sys.Fs.make_dir_all(std.path.join(folder, name))? }
             std.sys.Fs.symlink("real", std.path.join(folder, "linked"))?
@@ -299,9 +321,27 @@ test "a committed file counts even when .gitignore matches it" {
                 let (name, text) = each
                 std.sys.write_text(std.path.join(folder, name), text)?
             }
-            [report.path.clone() for report in scan_folder(folder, ["a.spec", "a.spec", "gone.py", "linked/c.py", "real/c.py"])]
+            [report.path.clone() for report in scan_folder(folder, ["a.spec", "a.spec", "gone.py", "linked/c.py", "real/c.py"], [])]
         }?
         assert paths == [".gitignore", "a.spec", "real/c.py"]
+    }
+}
+
+test "a home folder leaves out the hidden folders directly in it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks, Status.Silent } {
+        std.r#test.with_temp_dir("ghf") { folder =>
+            for name in ["app/.github", ".cargo"] { std.sys.Fs.make_dir_all(std.path.join(folder, name))? }
+            for name in [".bashrc", ".cargo/a.py", "app/.github/b.yml", "app/c.py"] { std.sys.write_text(std.path.join(folder, name), "a\n")? }
+            let env = std.sys.EnvMap.from([("HOME", folder.clone())])?
+            provide { std.sys.Env.Fixed(move env) } {
+                assert is_plain_home(folder)
+                assert !is_plain_home(std.path.join(folder, "app"))
+                let reports = scan_folder(folder, [], [walk.Glob.parse(HIDDEN_FOLDERS)])
+                assert [report.path.clone() for report in reports] == [".bashrc", "app/.github/b.yml", "app/c.py"]
+                std.sys.Fs.make_dir_all(std.path.join(folder, ".git"))?
+                assert !is_plain_home(folder)
+            }
+        }?
     }
 }
 
