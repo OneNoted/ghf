@@ -69,10 +69,8 @@ pub fn left_out_lines(reports: Vec<FileReport>, place: Place) -> u64 {
     lines
 }
 
-priv fn percent(part: u64, whole: u64) -> u64 { if whole == 0 { 0 } else { (part * 100 + whole / 2) / whole } }
-
 priv fn share(part: u64, whole: u64) -> str {
-    let rounded = percent(part, whole)
+    let rounded = if whole == 0 { 0 } else { (part * 100 + whole / 2) / whole }
     if rounded == 0 && part > 0 { "<1%" } else { "$rounded%" }
 }
 
@@ -171,7 +169,7 @@ priv fn biggest_languages(screen: Screen, totals: Vec<LanguageTotal>, whole: u64
     let rest = whole
     for total in totals {
         let lines = total.counts.total()
-        if !shows_all && (entries.len() == LISTED_LANGUAGES || percent(lines, whole) == 0) { break }
+        if !shows_all && entries.len() == LISTED_LANGUAGES { break }
         let name = total.language.name()
         entries.push(Entry { plain: "${screen.bullet(total.language)}$name", painted: "${screen.mark(total.language)}$name", lines })
         rest -= lines

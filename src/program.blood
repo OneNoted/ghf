@@ -95,7 +95,7 @@ pub fn run_briefly(p: Program, limit_ms: u64) -> Option<str> needs { std.sys.Pro
     command.stderr = .Null
     std.sys.timeout(mut command, limit_ms * 1_000_000)
     let finished = std.sys.Process.run(command) ?? return .None
-    .Some(finished.stdout.clone())
+    .Some(move finished.stdout)
 }
 
 pub fn follow_program(p: Program, tell: |str| -> ()) -> Finished needs { std.sys.Process, Stop } fails { Error } {

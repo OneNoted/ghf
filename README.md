@@ -53,7 +53,7 @@ You can also paste a GitHub address, including links to a branch, tag, commit or
 |---|---|
 | never run | it is skipped, or nothing can start it |
 | empty | there is nothing in it |
-| always pass | it only checks things like `true == true` |
+| always pass | it only checks things that are always true, like `assert True` |
 | assert nothing | it runs code but never checks the result, not even in a helper |
 | copies | it does the same as a test in the same file |
 
@@ -65,17 +65,17 @@ ghf reads tests without running them, so it can be wrong. Look at a test before 
 
 ![ghf showing the lines added and removed by the last 20 commits of ripgrep](assets/change.png)
 
-`ghf owner/repo -n 20` sums up the last 20 commits. `FROM..TO` compares any two branches, tags or commits, and `FROM...TO` starts where the two split, like a pull request does. New tests that look useless are listed too.
+`ghf owner/repo -n 20` compares the repository now with 20 commits ago. `FROM..TO` compares any two branches, tags or commits, and `FROM...TO` starts where the two split, like a pull request does. New tests that look useless are listed too.
 
 ## What counts as a line
 
 ![ghf --languages showing code, tests, comments, docs, examples and config for each language in ripgrep](assets/languages.png)
 
-Blank lines never count. Vendored files, build output, generated files, fixtures and large data files are left out, and the last line of the report says how much that was. ghf respects `.gitignore` and the `linguist-*` rules in `.gitattributes`. Its list of 761 languages and file types comes from [Linguist](https://github.com/github-linguist/linguist), which GitHub uses as well.
+Blank lines never count. Vendored files, build output, generated files, fixtures and data files are left out, and the last line of the report says how much that was. ghf respects `.gitignore`, and `linguist-generated`, `linguist-vendored` and `linguist-documentation` in `.gitattributes`. Its [list of 761 languages and file types](src/languages.blood) comes from [Linguist](https://github.com/github-linguist/linguist), which GitHub uses as well.
 
 ## Private repositories
 
-ghf uses `GH_TOKEN`, `GITHUB_TOKEN` or your `gh` login. With one of those you can read your private repositories, and reports on GitHub repositories include stars, open issues, pull requests and the latest release.
+ghf uses `GH_TOKEN`, `GITHUB_TOKEN` or your `gh` login. With one of those you can read your private repositories, and `ghf owner/repo` also shows stars, open issues, pull requests and the latest release.
 
 ## Settings
 
@@ -90,7 +90,7 @@ The icons come from [Nerd Fonts](https://www.nerdfonts.com). Set `icons = false`
 
 ## Use it in scripts
 
-Colours and icons are left out when the output goes to a file or another program. `--json` is easier to read from a script:
+Colours and icons are left out when the output goes to a file or another program; `--color always` keeps the colours. `--json` is easier to read from a script:
 
 ```sh
 ghf . --json | jq '.useless | length'
@@ -105,4 +105,4 @@ blood test
 blood build ghf.main -o ghf --opt 3 --lto thin
 ```
 
-MIT licensed. The language list and its notices are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+MIT licensed. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) has the licence of the language list.

@@ -192,17 +192,17 @@ test "an archived repository says since when" {
 priv fn in_languages(count: u64, screen: Screen, breakdown: Breakdown) -> str {
     let names = ["a.py", "b.rs", "c.go", "d.zig", "e.rb", "f.lua", "g.js", "h.ts", "i.c", "j.java", "k.swift", "l.kt"]
     let files: Vec<(str, str)> = []
-    for i in 0..count { files.push((names[i].clone(), "x\n".repeat(if i == 0 { 1_000 } else { 20 - i }))) }
+    for i in 0..count { files.push((names[i].clone(), "x\n".repeat(if i == 0 { 9_000 } else { 20 - i }))) }
     let reports = read_files(files).reports
     render_now(screen, Heading { title: "a", detail: .None, commit: .None }, reports, Survey.of(reports), "", breakdown)
 }
 
 test "a few languages are all listed and many are summed up" {
     let few = in_languages(3, Screen {}, .Biggest)
-    assert few.contains("\n ● Python  1,000   96%\n ● Rust       19    2%\n ● Go         18    2%\n\n")
+    assert few.contains("\n ● Python  9,000  100%\n ● Rust       19   <1%\n ● Go         18   <1%\n\n")
     assert !in_languages(10, Screen {}, .Biggest).contains("more") && in_languages(10, Screen {}, .Biggest).contains("● Java ")
     let many = in_languages(12, Screen {}, .Biggest)
-    assert many.contains("● TypeScript") && !many.contains("● Java ") && many.contains("   4 more (--all)     42    4%\n")
+    assert many.contains("● TypeScript") && !many.contains("● Java ") && many.contains("   4 more (--all)     42   <1%\n")
 }
 
 test "the list of languages can be whole or left out" {
@@ -214,8 +214,8 @@ test "the list of languages can be whole or left out" {
 
 test "icons stand in for bullets and keep the columns straight" {
     let text = in_languages(3, Screen { has_icons: true }, .Biggest)
-    assert text.contains(" \u{E606}  Python  1,000   96%\n") && !text.contains("●")
-    assert text.contains(" \u{F44F}  Code    1,037  100%\n") && text.contains("    Total   1,037  lines\n")
+    assert text.contains(" \u{E606}  Python  9,000  100%\n") && !text.contains("●")
+    assert text.contains(" \u{F44F}  Code    9,037  100%\n") && text.contains("    Total   9,037  lines\n")
 }
 
 test "a repository without useless tests says so" {
