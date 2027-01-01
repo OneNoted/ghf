@@ -27,12 +27,7 @@ priv fn starts_check(word: [u8], at: u64) -> bool {
     }
 }
 
-priv fn starts_any(word: [u8], at: u64, parts: [str]) -> bool {
-    for part in parts {
-        if matches_any_case(word, at, part) { return true }
-    }
-    false
-}
+priv fn starts_any(word: [u8], at: u64, parts: [str]) -> bool { parts.any { part: str => matches_any_case(word, at, part) } }
 
 priv fn stops_on_error(code: Code, dialect: Dialect, i: u64) -> bool {
     match dialect {

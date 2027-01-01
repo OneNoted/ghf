@@ -93,9 +93,8 @@ pub fn lex(text: [u8], language: LanguageId) -> Source {
 
 pub fn Source.take(mut s: Source, text: [u8], mut cursor: Cursor, end: u64, kind: TokenKind, line: LineKind) {
     if !s.keeps_tokens && s.tokens.len() == RECENT_TOKENS {
-        let latest = s.tokens.view_of()[RECENT_TOKENS - 2..].to_vec()
-        s.tokens.clear()
-        s.tokens.append_copy(latest)
+        s.tokens.copy_within(0, RECENT_TOKENS - 2, 2)
+        s.tokens.truncate(2)
     }
     s.tokens.push(Token {
         kind,
@@ -173,19 +172,20 @@ priv fn comment_end(text: [u8], cursor: Cursor, rule: CommentRule, strings: Stri
 priv fn block_end(text: [u8], at: u64, open: str, close: str, nests: bool) -> u64 {
     let depth: u64 = 1
     let i = at + open.len()
-    while i < text.len() {
-        if matches_at(text, i, close) {
-            i += close.len()
-            depth -= 1
-            if depth == 0 { return i }
-        } else if nests && matches_at(text, i, open) {
-            i += open.len()
+    let end: u64 = 0
+    while depth > 0 {
+        if end < i { end = std.bytes.find(text, i, text.len(), close) }
+        if end == text.len() { return end }
+        let start = if nests { std.bytes.find(text, i, std.num.min(end + open.len() - 1, text.len()), open) } else { end }
+        if start < end {
             depth += 1
+            i = start + open.len()
         } else {
-            i += 1
+            depth -= 1
+            i = end + close.len()
         }
     }
-    text.len()
+    i
 }
 
 priv fn opens_docstring(text: [u8], cursor: Cursor, tokens: [Token]) -> bool {

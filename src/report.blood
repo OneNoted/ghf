@@ -7,8 +7,8 @@ pub struct Heading {
 }
 
 priv const BAR_WIDTH: u64 = 60
-priv const LEGEND_LANGUAGES: u64 = 8
-priv const WHOLE_LEGEND: u64 = 10
+priv const LISTED_LANGUAGES: u64 = 8
+priv const WHOLE_LIST: u64 = 10
 priv const LISTED_FILES: u64 = 8
 
 priv fn heading(screen: Screen, h: Heading) -> str {
@@ -85,20 +85,26 @@ priv fn precise_share(part: u64, whole: u64) -> str {
 }
 
 pub fn render_facts(screen: Screen, facts: Facts, now: i64) -> str {
-    let entries: Vec<str> = [counted(facts.commits, "commit", "commits")]
-    if facts.people is .Some(people) { entries.push(counted(people, "person", "people")) }
+    let entries: Vec<str> = ["${screen.icon("\u{F417}")}${counted(facts.commits, "commit", "commits")}"]
+    if facts.people is .Some(people) { entries.push("${screen.icon("\u{F0C0}")}${counted(people, "person", "people")}") }
     entries.append_cloned(["since ${plain_date(facts.since)}", "last one ${ago(now - facts.latest)}"])
     let out = flow(screen, plainly(entries), "   ")
     let archived: Option<str> = if facts.github is .Some(found) { found.archived.clone() } else { .None }
-    let recent: Vec<str> = if archived is .Some(day) { ["archived since ${plain_date(day)}"] } else { [] }
-    if facts.this_week > 0 { recent.push("${grouped(facts.this_week)} this week") } else if recent.is_empty() { recent.push("quiet this week") }
+    let recent: Vec<str> = if archived is .Some(day) { ["${screen.icon("\u{F411}")}archived since ${plain_date(day)}"] } else { [] }
+    if facts.this_week > 0 || recent.is_empty() {
+        recent.push("${screen.icon("\u{F455}")}${if facts.this_week > 0 { grouped(facts.this_week) } else { "quiet" }} this week")
+    }
     if facts.busiest is .Some((name, count)) {
         recent.push(if facts.this_week == 0 { "most by ${clean(name)}, ${grouped(count)}" } else { "${grouped(count)} by ${clean(name)}" })
     }
     out.push(flow(screen, plainly(recent), "   "))
     if facts.github is .Some(found) {
-        let there: Vec<str> = ["★ ${grouped(found.stars)}", counted(found.issues, "open issue", "open issues"), counted(found.pulls, "pull request", "pull requests")]
-        if found.release is .Some(release) { there.push("latest release ${clean(release)}") }
+        let there: Vec<str> = [
+            "${if screen.has_icons { screen.icon("\u{F41E}") } else { "★ " }}${grouped(found.stars)}"
+            "${screen.icon("\u{F41B}")}${counted(found.issues, "open issue", "open issues")}"
+            "${screen.icon("\u{F407}")}${counted(found.pulls, "pull request", "pull requests")}"
+        ]
+        if found.release is .Some(release) { there.push("${screen.icon("\u{F412}")}latest release ${clean(release)}") }
         out.push(flow(screen, plainly(there), "   "))
     }
     out.push("\n")
@@ -107,7 +113,7 @@ pub fn render_facts(screen: Screen, facts: Facts, now: i64) -> str {
 
 priv fn plainly(texts: Vec<str>) -> Vec<(str, str)> { [(text.clone(), text.clone()) for text in texts] }
 
-pub fn render_now(screen: Screen, h: Heading, reports: Vec<FileReport>, survey: Survey, facts: str) -> str {
+pub fn render_now(screen: Screen, h: Heading, reports: Vec<FileReport>, survey: Survey, facts: str, breakdown: Breakdown) -> str {
     let out = heading(screen, h)
     let sum = sum_of(reports)
     let whole = sum.total()
@@ -117,21 +123,74 @@ pub fn render_now(screen: Screen, h: Heading, reports: Vec<FileReport>, survey: 
         out.push(left_out(screen, reports))
         return out
     }
-    let width = grouped(whole).len()
+    let parts: Vec<Entry> = []
     for part in PARTS {
         let lines = sum.of(part)
         if !is_shown(part, lines) { continue }
-        out.push(" ${pad_right(part.label(), 8)}  ${screen.bold(pad_left(grouped(lines), width))}  ${screen.faint(pad_left(share(lines, whole), 4))}\n")
+        let label = "${screen.icon(part.icon())}${part.label()}"
+        parts.push(Entry { plain: label.clone(), painted: label, lines })
     }
-    out.push(" ${pad_right("Total", 8)}  ${screen.bold(grouped(whole))}  lines\n\n")
-    out.push(language_bar(screen, language_totals(reports), whole))
+    let totals = language_totals(reports)
+    let languages = biggest_languages(screen, totals, whole, breakdown)
+    let label_width: u64 = 8
+    for entry in parts { label_width = std.num.max(label_width, entry.plain.str_width()) }
+    for entry in languages { label_width = std.num.max(label_width, entry.plain.str_width()) }
+    out.push(list_entries(screen, parts, label_width, whole))
+    out.push(" ${pad_right("${screen.icon(" ")}Total", label_width)}  ${screen.bold(grouped(whole))}  lines\n\n")
+    if !languages.is_empty() {
+        out.push(language_bar(screen, totals, whole))
+        out.push(list_entries(screen, languages, label_width, whole))
+        out.push("\n")
+    }
     out.push(facts)
     out.push(useless_summary(screen, survey))
     out.push(left_out(screen, reports))
     out
 }
 
+priv struct Entry {
+    plain: str
+    painted: str
+    lines: u64
+}
+
+priv fn list_entries(screen: Screen, entries: Vec<Entry>, label_width: u64, whole: u64) -> str {
+    let out: str = ""
+    for entry in entries {
+        let gap = " ".repeat(label_width - entry.plain.str_width() + 2)
+        let lines = screen.bold(pad_left(grouped(entry.lines), grouped(whole).len()))
+        out.push(" ${entry.painted}$gap$lines  ${screen.faint(pad_left(share(entry.lines, whole), 4))}\n")
+    }
+    out
+}
+
+priv fn biggest_languages(screen: Screen, totals: Vec<LanguageTotal>, whole: u64, breakdown: Breakdown) -> Vec<Entry> {
+    let entries: Vec<Entry> = []
+    if breakdown is .None { return entries }
+    let shows_all = breakdown is .All || totals.len() <= WHOLE_LIST
+    let rest = whole
+    for total in totals {
+        let lines = total.counts.total()
+        if !shows_all && (entries.len() == LISTED_LANGUAGES || percent(lines, whole) == 0) { break }
+        let name = total.language.name()
+        entries.push(Entry { plain: "${screen.bullet(total.language)}$name", painted: "${screen.mark(total.language)}$name", lines })
+        rest -= lines
+    }
+    if entries.len() < totals.len() {
+        let text = "${screen.no_bullet()}${totals.len() - entries.len()} more (--all)"
+        entries.push(Entry { plain: text.clone(), painted: screen.faint(text), lines: rest })
+    }
+    entries
+}
+
+priv fn Screen.bullet(s: Screen, language: LanguageId) -> str { if s.has_icons { s.icon(language.icon()) } else { "● " } }
+
+priv fn Screen.no_bullet(s: Screen) -> str { " ".repeat(if s.has_icons { 3 } else { 2 }) }
+
+priv fn Screen.mark(s: Screen, language: LanguageId) -> str { s.tint(language.color(), s.bullet(language)) }
+
 priv fn language_bar(screen: Screen, totals: Vec<LanguageTotal>, whole: u64) -> str {
+    if screen.palette is .Plain { return "" }
     let bar_width = std.num.min(BAR_WIDTH, std.num.max(screen.width, 12) - 2)
     let bar: str = " "
     let done: u64 = 0
@@ -142,24 +201,7 @@ priv fn language_bar(screen: Screen, totals: Vec<LanguageTotal>, whole: u64) -> 
         bar.push(screen.tint(total.language.color(), "━".repeat(until - drawn)))
         drawn = until
     }
-    let out: str = if screen.palette is .Plain { "" } else { "$bar\n" }
-    let shows_all = totals.len() <= WHOLE_LEGEND
-    let entries: Vec<(str, str)> = []
-    let rest = whole
-    for total in totals {
-        let lines = total.counts.total()
-        if !shows_all && (entries.len() == LEGEND_LANGUAGES || percent(lines, whole) == 0) { break }
-        let text = "${total.language.name()} ${share(lines, whole)}"
-        entries.push(("● $text", "${screen.tint(total.language.color(), "●")} $text"))
-        rest -= lines
-    }
-    if entries.len() < totals.len() {
-        let text = "${totals.len() - entries.len()} more ${share(rest, whole)}"
-        entries.push((text.clone(), screen.faint(text)))
-    }
-    out.push(flow(screen, entries, "   "))
-    out.push("\n")
-    out
+    "$bar\n"
 }
 
 priv fn flow(screen: Screen, entries: Vec<(str, str)>, gap: str) -> str {
@@ -181,8 +223,11 @@ priv fn flow(screen: Screen, entries: Vec<(str, str)>, gap: str) -> str {
 
 priv fn useless_summary(screen: Screen, survey: Survey) -> str {
     if survey.tests == 0 { return " No tests found.\n\n" }
-    if survey.useless.is_empty() { return all_clear(screen, survey.tests) }
-    let out = " ${screen.bold(screen.yellow(grouped(survey.useless.len())))} of ${counted(survey.tests, "test looks", "tests look")} useless (${precise_share(survey.useless.len(), survey.tests)})\n"
+    if survey.useless.is_empty() {
+        let verdict = if survey.tests == 1 { "The only test does not look useless" } else { "None of the ${grouped(survey.tests)} tests look useless" }
+        return " ${screen.bold(screen.green("${screen.icon("\u{F42E}")}$verdict"))}\n\n"
+    }
+    let out = " ${screen.yellow(screen.icon("\u{F48E}"))}${screen.bold(screen.yellow(grouped(survey.useless.len())))} of ${counted(survey.tests, "test looks", "tests look")} useless (${precise_share(survey.useless.len(), survey.tests)})\n"
     for reason in REASONS {
         let label = reason.label()
         let count: u64 = 0
@@ -197,15 +242,6 @@ priv fn useless_summary(screen: Screen, survey: Survey) -> str {
     }
     out.push("\n")
     out
-}
-
-priv fn all_clear(screen: Screen, tests: u64) -> str {
-    let verdict = if tests == 1 { "The only test does not look useless" } else { "None of the ${grouped(tests)} tests look useless" }
-    let line = " ${screen.bold(screen.green(verdict))}"
-    let indent = verdict.str_width() + 3
-    let .Some(rows) = burst(screen, tests, std.num.max(screen.width, indent) - indent) else { return "$line\n\n" }
-    let margin = " ".repeat(indent)
-    "$margin${rows[0]}\n$line  ${rows[1]}\n$margin${rows[2]}\n\n"
 }
 
 priv fn left_out(screen: Screen, reports: Vec<FileReport>) -> str {
@@ -283,13 +319,13 @@ pub fn render_languages(screen: Screen, h: Heading, reports: Vec<FileReport>) ->
         files += total.files
     }
     let files_width = std.num.max(5, grouped(files).len()) + 2
-    out.push(screen.faint("   ${pad_right("Language", name_width)}${pad_left("Files", files_width)}${column_titles(columns)}"))
+    out.push(screen.faint(" ${screen.no_bullet()}${pad_right("Language", name_width)}${pad_left("Files", files_width)}${column_titles(columns)}"))
     out.push("\n")
     for total in totals {
-        out.push(" ${screen.tint(total.language.color(), "●")} ${pad_right(total.language.name(), name_width)}")
+        out.push(" ${screen.mark(total.language)}${pad_right(total.language.name(), name_width)}")
         out.push("${pad_left(grouped(total.files), files_width)}${cells(columns, total.counts)}\n")
     }
-    out.push(screen.bold("   ${pad_right("Total", name_width)}${pad_left(grouped(files), files_width)}${cells(columns, sum)}"))
+    out.push(screen.bold(" ${screen.no_bullet()}${pad_right("Total", name_width)}${pad_left(grouped(files), files_width)}${cells(columns, sum)}"))
     out.push("\n")
     out
 }
@@ -300,12 +336,12 @@ pub fn render_files(screen: Screen, h: Heading, reports: Vec<FileReport>) -> str
     let columns = columns_for(sum)
     let rows = [i for i in 0..reports.len() if reports[i].counts.total() > 0]
     rows.sort_by { a, b => reports[b].counts.total().cmp(reports[a].counts.total()) }
-    out.push(screen.faint("${column_titles(columns)}    File"))
+    out.push(screen.faint("${column_titles(columns)}  ${screen.no_bullet()}File"))
     out.push("\n")
     for i in rows {
-        out.push("${cells(columns, reports[i].counts)}  ${screen.tint(reports[i].language.color(), "●")} ${clean(reports[i].path)}\n")
+        out.push("${cells(columns, reports[i].counts)}  ${screen.mark(reports[i].language)}${clean(reports[i].path)}\n")
     }
-    out.push(screen.bold("${cells(columns, sum)}    ${counted(rows.len(), "file", "files")}"))
+    out.push(screen.bold("${cells(columns, sum)}  ${screen.no_bullet()}${counted(rows.len(), "file", "files")}"))
     out.push("\n")
     out
 }
@@ -326,9 +362,9 @@ pub fn render_change(screen: Screen, h: Heading, change: Change, lists_all: bool
     let width = std.num.max(7, grouped(std.num.max(whole.added, whole.removed)).len() + 1)
     for part in PARTS {
         let delta = change.lines.of(part)
-        if is_shown(part, delta.added + delta.removed) { out.push(" ${pad_right(part.label(), 8)} ${delta_cells(screen, delta, width)}\n") }
+        if is_shown(part, delta.added + delta.removed) { out.push(" ${screen.icon(part.icon())}${pad_right(part.label(), 8)} ${delta_cells(screen, delta, width)}\n") }
     }
-    out.push(" ${pad_right("Total", 8)} ${delta_cells(screen, whole, width)}  lines\n\n")
+    out.push(" ${screen.icon(" ")}${pad_right("Total", 8)} ${delta_cells(screen, whole, width)}  lines\n\n")
     out.push(" ${counted(change.cases.added, "test", "tests")} added, ${grouped(change.cases.removed)} removed\n\n")
     let shown = if lists_all { change.files.len() } else { std.num.min(change.files.len(), LISTED_FILES) }
     out.push(" ${screen.bold(if lists_all { "Changed files" } else { "Biggest changes" })}\n")
@@ -336,7 +372,7 @@ pub fn render_change(screen: Screen, h: Heading, change: Change, lists_all: bool
         let path = keep_end(clean(change.files[i].path), std.num.max(screen.width, 38) - 2 * width - 8)
         out.push("   ${delta_cells(screen, change.files[i].lines.total(), width)}  $path\n")
     }
-    if shown < change.files.len() { out.push("   ${screen.faint("and ${counted(change.files.len() - shown, "more file", "more files")}")}\n") }
+    if shown < change.files.len() { out.push("   ${screen.faint("and ${counted(change.files.len() - shown, "more file", "more files")} (--all)")}\n") }
     if !change.useless.is_empty() {
         out.push("\n ${screen.bold(screen.yellow(counted(change.useless.len(), "new test looks", "new tests look")))} useless\n")
         for each in change.useless {

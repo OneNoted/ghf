@@ -94,13 +94,13 @@ pub fn Unpacker.new() -> Unpacker {
     }
 }
 
-pub fn Unpacker.push(mut u: Unpacker, languages: Languages, chunk: [u8]) fails { Error } {
+pub fn Unpacker.push(mut u: Unpacker, chunk: [u8]) fails { Error } {
     if chunk.is_empty() { return }
     if u.packing is .Unknown { u.packing = if chunk[0] == 0x1f { .Gzip } else { .Plain } }
     if !(u.packing is .Gzip) {
         if u.progress is .Ended { return }
         u.reader.push(chunk)
-        u.take_entries(languages)?
+        u.take_entries()?
         return
     }
     let input = chunk
@@ -109,7 +109,7 @@ pub fn Unpacker.push(mut u: Unpacker, languages: Languages, chunk: [u8]) fails {
         let (_, made) = u.decoder.push_bounded(input, UNPACK_STEP, mut u.plain) catch {
             e => fail Error { message: "the archive is damaged ($e)" }
         }
-        u.take_plain(languages)?
+        u.take_plain()?
         if made < UNPACK_STEP { break }
         input = chunk[0..0]
     }
@@ -120,13 +120,13 @@ priv fn Unpacker.make_room(mut u: Unpacker, size: u64) fails { Error } {
     if u.kept > MAX_KEPT_BYTES { fail Error { message: "there is more than 2 GB of text here, which is more than ghf can hold at once" } }
 }
 
-priv fn Unpacker.take_plain(mut u: Unpacker, languages: Languages) fails { Error } {
+priv fn Unpacker.take_plain(mut u: Unpacker) fails { Error } {
     if u.progress is .Ended { return }
     u.reader.push(u.plain)
-    u.take_entries(languages)?
+    u.take_entries()?
 }
 
-priv fn Unpacker.take_entries(mut u: Unpacker, languages: Languages) fails { Error } {
+priv fn Unpacker.take_entries(mut u: Unpacker) fails { Error } {
     loop {
         let step = u.reader.next() catch { e => fail Error { message: "the archive is damaged ($e)" } }
         match step {
@@ -137,7 +137,7 @@ priv fn Unpacker.take_entries(mut u: Unpacker, languages: Languages) fails { Err
             }
             .Entry { header } => {
                 u.root = std.mem.replace(mut u.root, .Mixed).with(header.path)
-                let is_wanted = header.kind is .Regular && is_countable(languages, header.path)
+                let is_wanted = header.kind is .Regular && is_countable(header.path)
                 u.entry = if is_wanted && header.size <= MAX_FILE_BYTES { .Keep } else { .Skip }
                 if u.entry is .Keep {
                     u.snapshot.files.push(SourceFile { path: header.path.clone(), bytes: std.bytes.Bytes.with_capacity(header.size) })
@@ -166,11 +166,11 @@ priv fn Unpacker.take_entries(mut u: Unpacker, languages: Languages) fails { Err
     }
 }
 
-pub fn Unpacker.finish(move u: Unpacker, languages: Languages) -> Snapshot fails { Error } {
+pub fn Unpacker.finish(move u: Unpacker) -> Snapshot fails { Error } {
     while u.packing is .Gzip {
         u.plain.clear()
         let made = u.decoder.finish_bounded(UNPACK_STEP, mut u.plain) catch { _ => fail Error { message: "the archive is incomplete" } }
-        u.take_plain(languages)?
+        u.take_plain()?
         if made < UNPACK_STEP { break }
     }
     if u.packing is .Gzip && !u.decoder.is_finished() { fail Error { message: "the archive is incomplete" } }
@@ -188,20 +188,20 @@ pub fn Unpacker.finish(move u: Unpacker, languages: Languages) -> Snapshot fails
     snapshot
 }
 
-pub fn is_countable(languages: Languages, path: str) -> bool {
-    languages.of_path(path) is .Some(_) || !file_name(path).contains(".")
+pub fn is_countable(path: str) -> bool {
+    LanguageId.of_path(path) is .Some(_) || !file_name(path).contains(".")
 }
 
-pub fn read_archive(languages: Languages, path: str) -> Snapshot needs { std.sys.Fs } fails { Error } {
+pub fn read_archive(path: str) -> Snapshot needs { std.sys.Fs } fails { Error } {
     let bytes = std.sys.Fs.read(path) catch { e => fail Error { message: "$path: ${e.kind.message()}" } }
     let unpacker = Unpacker.new()
     let from: u64 = 0
     while from < bytes.len() {
         let to = std.num.min(from + UNPACK_STEP, bytes.len())
-        unpacker.push(languages, bytes[from..to])?
+        unpacker.push(bytes[from..to])?
         from = to
     }
-    let snapshot = unpacker.finish(languages)?
+    let snapshot = unpacker.finish()?
     snapshot.focus("")
     snapshot
 }
@@ -227,7 +227,7 @@ priv fn as_text(move bytes: std.bytes.Bytes) -> Option<std.bytes.Bytes> {
     if is_binary(bytes) { .None } else { .Some(move bytes) }
 }
 
-pub fn scan_folder(languages: Languages, path: str, committed: Vec<str>) -> Vec<FileReport> needs { std.sys.Fs, std.tasks.Tasks } {
+pub fn scan_folder(path: str, committed: Vec<str>) -> Vec<FileReport> needs { std.sys.Fs, std.tasks.Tasks } {
     let (root, within) = repository_folder(path) ?? (path.clone(), "")
     let options = walk.Options { hidden: true, sorted: false, ..walk.Options.from_strs([path.clone()]) }
     let walker = walk.Walk.new(options)
@@ -236,12 +236,12 @@ pub fn scan_folder(languages: Languages, path: str, committed: Vec<str>) -> Vec<
     let rule_files: Vec<(str, str)> = if within.is_empty() { [] } else { [(std.path.join(root, name), name.clone()) for name in rule_files_above(within)] }
     while walker.next() is .Some(entry) {
         let name = entry.rel.to_str() ?? continue
-        if !(entry.kind is .File) || !is_countable(languages, name) { continue }
+        if !(entry.kind is .File) || !is_countable(name) { continue }
         if seen.insert(name.clone()) { found.push((entry.path.to_str() ?? continue, "$within$name")) }
     }
     let folders: Map<str, bool> = Map.new()
     for name in committed {
-        if is_countable(languages, name) && seen.insert(name.clone()) && is_inside(mut folders, path, name) { found.push((std.path.join(path, name), "$within$name")) }
+        if is_countable(name) && seen.insert(name.clone()) && is_inside(mut folders, path, name) { found.push((std.path.join(path, name), "$within$name")) }
     }
     for file in found {
         if is_rule_file(file.1) { rule_files.push(file.clone()) }
@@ -251,7 +251,7 @@ pub fn scan_folder(languages: Languages, path: str, committed: Vec<str>) -> Vec<
     for (from, name) in rule_files {
         if read_source(from) is .Some(bytes) { rules.read(name, std.text.from_utf8_lossy(bytes)) }
     }
-    let read = std.tasks.par_map_dynamic(found, 8) { file => scan_file(languages, rules, file.0, file.1) }
+    let read = std.tasks.par_map_dynamic(found, 8) { file => scan_file(rules, file.0, file.1) }
     reports_within(within, move read)
 }
 
@@ -269,13 +269,13 @@ priv fn is_inside(mut folders: Map<str, bool>, root: str, name: str) -> bool nee
     true
 }
 
-priv fn scan_file(languages: Languages, rules: RepoRules, from: str, name: str) -> Option<FileReport> needs { std.sys.Fs } {
+priv fn scan_file(rules: RepoRules, from: str, name: str) -> Option<FileReport> needs { std.sys.Fs } {
     let bytes = read_source(from)?
-    FileReport.read(languages, rules, name, bytes)
+    FileReport.read(rules, name, bytes)
 }
 
-pub fn Snapshot.read_all(s: Snapshot, languages: Languages) -> Vec<FileReport> needs { std.tasks.Tasks } {
-    reports_within(s.within, std.tasks.par_map_dynamic(s.files, 8) { file => FileReport.read(languages, s.rules, "${s.within}${file.path}", file.bytes) })
+pub fn Snapshot.read_all(s: Snapshot) -> Vec<FileReport> needs { std.tasks.Tasks } {
+    reports_within(s.within, std.tasks.par_map_dynamic(s.files, 8) { file => FileReport.read(s.rules, "${s.within}${file.path}", file.bytes) })
 }
 
 priv fn reports_within(within: str, move found: Vec<Option<FileReport>>) -> Vec<FileReport> {
@@ -299,7 +299,7 @@ test "a committed file counts even when .gitignore matches it" {
                 let (name, text) = each
                 std.sys.write_text(std.path.join(folder, name), text)?
             }
-            [report.path.clone() for report in scan_folder(Languages.new(), folder, ["a.spec", "a.spec", "gone.py", "linked/c.py", "real/c.py"])]
+            [report.path.clone() for report in scan_folder(folder, ["a.spec", "a.spec", "gone.py", "linked/c.py", "real/c.py"])]
         }?
         assert paths == [".gitignore", "a.spec", "real/c.py"]
     }
@@ -307,15 +307,14 @@ test "a committed file counts even when .gitignore matches it" {
 
 priv fn unpack_in_pieces(bytes: [u8], piece: u64) -> str {
     let unpacker = Unpacker.new()
-    let languages = Languages.new()
     let snapshot = try {
         let from: u64 = 0
         while from < bytes.len() {
             let to = std.num.min(from + piece, bytes.len())
-            unpacker.push(languages, bytes[from..to])?
+            unpacker.push(bytes[from..to])?
             from = to
         }
-        unpacker.finish(languages)?
+        unpacker.finish()?
     } catch {
         Error { message } => return message.clone()
     }
@@ -383,7 +382,7 @@ test "a subfolder keeps the rules and the meaning of the folders above it" {
         snapshot.files.push(SourceFile { path: path.clone(), bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(text)) })
     }
     snapshot.focus("tests/b/")
-    let reports = provide { std.tasks.PoolTasks } { snapshot.read_all(Languages.new()) }
+    let reports = provide { std.tasks.PoolTasks } { snapshot.read_all() }
     assert [r.path.clone() for r in reports] == ["a.py", "c.py"]
     assert [r.place for r in reports] == [Place.Tests, .Generated]
     assert rule_files_above("a/b/") == [".gitattributes", ".gitignore", "a/.gitattributes", "a/.gitignore"]

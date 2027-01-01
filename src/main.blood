@@ -1,41 +1,43 @@
 namespace ghf
 
-priv const VERSION: str = "0.3.2"
-priv const AFTER_HELP: str = """
-    Examples:
-      ghf BurntSushi/ripgrep            line counts, and tests that look useless
-      ghf BurntSushi/ripgrep 14.1.0     the same at a tag, branch or commit
-      ghf BurntSushi/ripgrep -n 20      what the last 20 commits changed
-      ghf . v1.0..v2.0                  what changed between two points, in a local folder
-      ghf . --tests                     every test that looks useless, with its location
-
-    The total covers code, tests, comments, docs, examples and config, without blank lines.
-    Vendored files, build output, generated files, fixtures and bulk data are left out.
-
-    A test looks useless when nothing can make it run, it is empty, it always passes,
-    it asserts nothing (even through its helpers), or it copies a test beside it.
-    ghf reads the code without running it, so check a test before you delete it.
-
-    Private repositories, and facts such as stars, use GH_TOKEN, GITHUB_TOKEN or `gh auth token`.
-
-    """
-
 @derive(cli.Command)
+@cli.Command(
+    name: "ghf"
+    about: "Count a repository's code, tests, comments and docs, and find its useless tests"
+    version: "0.4.0"
+    after_help: """
+        Examples:
+          ghf BurntSushi/ripgrep            line counts, and tests that look useless
+          ghf BurntSushi/ripgrep 14.1.0     the same at a tag, branch or commit
+          ghf BurntSushi/ripgrep -n 20      what the last 20 commits changed
+          ghf . v1.0..v2.0                  what changed between two points, in a local folder
+          ghf . --tests                     every test that looks useless, with its location
+
+        The total covers code, tests, comments, docs, examples and config, without blank lines.
+        Vendored files, build output, generated files, fixtures and bulk data are left out.
+
+        A test looks useless when nothing can make it run, it is empty, it always passes,
+        it asserts nothing (even through its helpers), or it copies a test beside it.
+        ghf reads the code without running it, so check a test before you delete it.
+
+        Private repositories, and facts such as stars, use GH_TOKEN, GITHUB_TOKEN or `gh auth token`.
+
+        Settings go in ~/.config/ghf/config.toml, or under $$XDG_CONFIG_HOME:
+          icons = true             false for a font without Nerd Font icons
+          languages = "biggest"    "all" lists every language, "none" leaves the list out
+
+        """
+)
 priv struct Cli {
     @cli.Command(positional: true, value_name: "REPO", help: "owner/repo, a GitHub address, a folder or a .tar.gz file (default: .)") target: Option<str>
     @cli.Command(positional: true, value_name: "AT", help: "a branch, tag or commit, or two as FROM..TO (FROM...TO: since they split)") at: Option<str>
     @cli.Command(short: "n", value_name: "N", help: "show what the last N commits changed") last: Option<u64>
     @cli.Command(short: "t", help: "list every test that looks useless") tests: bool
     @cli.Command(short: "f", help: "list every file") files: bool
-    @cli.Command(short: "l", help: "list every language") languages: bool
+    @cli.Command(short: "l", help: "split every language into code, tests, comments and so on") languages: bool
+    @cli.Command(short: "a", help: "show every language, or every changed file, instead of the biggest") all: bool
     @cli.Command(help: "print JSON") json: bool
-    @cli.Command(value_name: "WHEN", default: "auto", help: "auto, always or never") color: str
-}
-
-priv fn command_spec() -> cli.Spec {
-    let spec = cli.root("ghf", "Count a repository's code, tests, comments and docs, and find its useless tests")
-    cli.Command.spec<Cli>(mut spec, cli.ROOT_CMD)
-    cli.with_version(cli.with_after_help(move spec, AFTER_HELP), VERSION)
+    @cli.Command(value_name: "WHEN", default: "auto", help: "when to use colours") color: std.sys.ColorMode
 }
 
 priv fn read_view(c: Cli, found: View) -> View fails { Error } {
@@ -54,13 +56,13 @@ priv fn Commit.short_id(c: Commit) -> Option<str> {
     .Some(id[..std.num.min(id.len(), 12)].clone())
 }
 
-priv fn load(languages: Languages, target: Target, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals, Status, std.os.Libc, std.tasks.Tasks } fails { Error } {
+priv fn load(target: Target, view: View) -> Vec<Commit> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals, Status, std.os.Libc, std.tasks.Tasks } fails { Error } {
     match target {
-        .Github { repo } => provide { Stop.OnSignal } { read_github(languages, repo, view)? }
-        .Folder { path } => provide { Stop.OnSignal } { read_local(languages, path, view)? }
+        .Github { repo } => provide { Stop.OnSignal } { read_github(repo, view)? }
+        .Folder { path } => provide { Stop.OnSignal } { read_local(path, view)? }
         .Archive { path } => {
             if !(view is .Now) { fail Error { message: "$path has no history to look through" } }
-            [Commit { id: .None, snapshot: read_archive(languages, path)? }]
+            [Commit { id: .None, snapshot: read_archive(path)? }]
         }
     }
 }
@@ -75,8 +77,8 @@ priv fn describe_view(view: View) -> Option<str> {
     }
 }
 
-priv fn Commit.read_reports(move c: Commit, languages: Languages) -> Reading needs { std.tasks.Tasks } {
-    Reading { reports: c.snapshot.read_all(languages), snapshot: move c.snapshot }
+priv fn Commit.read_reports(move c: Commit) -> Reading needs { std.tasks.Tasks } {
+    Reading { reports: c.snapshot.read_all(), snapshot: move c.snapshot }
 }
 
 priv fn title_of(target: Target) -> str needs { std.sys.Fs } {
@@ -87,11 +89,10 @@ priv fn title_of(target: Target) -> str needs { std.sys.Fs } {
     }
 }
 
-priv fn run(c: Cli, screen: Screen) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Signals, Status, std.os.Libc, std.tasks.Tasks } fails { Error } {
+priv fn run(c: Cli, screen: Screen, breakdown: Breakdown) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Signals, Status, std.os.Libc, std.tasks.Tasks } fails { Error } {
     let (target, found) = Target.parse(c.target ?? ".")?
     let view = read_view(c, found)?
     if !(view is .Now | .At { .. }) && (c.tests || c.languages) { fail Error { message: "--tests and --languages show one point in time; leave them out to compare two" } }
-    let languages = Languages.new()
     let title = title_of(target)
     let detail = describe_view(view)
     if view is .Now && target is .Folder(path) {
@@ -99,41 +100,39 @@ priv fn run(c: Cli, screen: Screen) -> str needs { std.sys.Fs, std.sys.Env, std.
         let env = git_env(.None)
         return scope {
             let asked = fork { ask_folder(path, env, wants_facts) }
-            let reports = scan_folder(languages, path, committed_files(path, env))
-            show_now(c, screen, Heading { title, detail, commit: .None }, reports, std.tasks.Task.join_ok(move asked))
+            let reports = scan_folder(path, committed_files(path, env))
+            show_now(c, screen, breakdown, Heading { title, detail, commit: .None }, reports, std.tasks.Task.join_ok(move asked))
         }
     }
-    let commits = load(languages, target, view)?
+    let commits = load(target, view)?
     let last = commits.pop() ?? fail Error { message: "there is nothing to read" }
     if move commits.try_pop() is .Some(first) {
         let commit: Option<str> = .Some("${first.short_id() ?? "start"}..${last.short_id() ?? "now"}")
-        let change = Change.between(first.read_reports(languages), last.read_reports(languages))
+        let change = Change.between(first.read_reports(), last.read_reports())
         let h = Heading { title, detail, commit }
-        return if c.json { change_json(h, change) } else { render_change(screen, h, change, c.files) }
+        return if c.json { change_json(h, change) } else { render_change(screen, h, change, c.files || c.all) }
     }
-    show_now(c, screen, Heading { title, detail, commit: last.short_id() }, last.snapshot.read_all(languages), last.facts)
+    show_now(c, screen, breakdown, Heading { title, detail, commit: last.short_id() }, last.snapshot.read_all(), last.facts)
 }
 
 priv fn ask_folder(path: str, env: Vec<str>, is_wanted: bool) -> Option<Facts> needs { std.sys.Process, std.sys.Clock } {
     if is_wanted { local_facts(path, env) } else { .None }
 }
 
-priv fn show_now(c: Cli, screen: Screen, h: Heading, reports: Vec<FileReport>, facts: Option<Facts>) -> str needs { std.sys.Clock } {
+priv fn show_now(c: Cli, screen: Screen, breakdown: Breakdown, h: Heading, reports: Vec<FileReport>, facts: Option<Facts>) -> str needs { std.sys.Clock } {
     let survey = Survey.of(reports)
     if c.json { return now_json(h, reports, survey, facts) }
     if c.tests { return render_useless(screen, h, survey) }
     if c.files { return render_files(screen, h, reports) }
     if c.languages { return render_languages(screen, h, reports) }
-    render_now(screen, h, reports, survey, if facts is .Some(found) { render_facts(screen, found, now()) } else { "" })
+    render_now(screen, h, reports, survey, if facts is .Some(found) { render_facts(screen, found, now()) } else { "" }, breakdown)
 }
 
-priv fn screen_for(color: std.sys.ColorMode) -> Screen needs { std.sys.Env, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
+priv fn screen_for(color: std.sys.ColorMode, wants_icons: bool) -> Screen needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
     let screen = Screen {}
     if std.sys.Stdio.is_tty(1) {
-        screen.is_terminal = true
-        let fd = std.os.from_raw(1)
-        if (try std.sys.Tty.winsize(fd)) is .Ok(size) && size.cols > 0 { screen.width = size.cols.to_u64() }
-        let _ = std.os.into_raw(move fd)
+        screen.has_icons = wants_icons
+        if (try std.os.term_winsize(1)) is .Ok(size) && size.cols > 0 { screen.width = size.cols.to_u64() }
     }
     if color.is_enabled(1) {
         let depth = std.sys.Env.var("COLORTERM") ?? ""
@@ -143,12 +142,13 @@ priv fn screen_for(color: std.sys.ColorMode) -> Screen needs { std.sys.Env, std.
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Clock.Live, Status.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Tty.Live, std.os.Argv, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Clock.Live, Status.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Signals.Live, std.os.Argv, std.os.Libc, std.tasks.PoolTasks } {
         std.sys.Process.ignore_sigpipe()
         try {
-            let c = cli.Command.decode<Cli>(cli.matches(command_spec(), std.os.args())?, cli.ROOT_CMD)?
-            let color = std.sys.ColorMode.parse(c.color) ?? fail Error { message: "--color takes auto, always or never" }
-            let report = run(c, screen_for(color))?
+            let c = cli.parse<Cli>(std.os.args())?
+            let settings = if c.json { Settings {} } else { Settings.load()? }
+            let breakdown: Breakdown = if c.all { .All } else { settings.languages }
+            let report = run(c, screen_for(c.color, settings.icons), breakdown)?
             Status.show("")
             let _ = std.sys.Stdio.write_out_or_broken_pipe(report)?
             0
@@ -170,12 +170,10 @@ pub fn main() -> u8 {
 
 test "every example in the help text works" {
     let shown: u64 = 0
-    for line in AFTER_HELP.split("\n") {
+    for line in cli.Command.header<Cli>().after_help.split("\n") {
         if !line.starts_with("  ghf ") { continue }
         let example = line[6..line.find_from("   ", 6)?].clone()
-        let args = example.split(" ")
-        let c = cli.Command.decode<Cli>(cli.matches(command_spec(), args)?, cli.ROOT_CMD)?
-        let _ = read_view(c, .Now)?
+        let _ = read_view(cli.parse<Cli>(example.split(" "))?, .Now)?
         shown += 1
     }
     assert shown == 5

@@ -1,0 +1,70 @@
+namespace ghf
+
+@derive(Copy, Eq, Show)
+pub enum Breakdown { Biggest, All, None }
+
+@derive(Copy, Eq, Show)
+pub struct Settings {
+    pub icons: bool = true
+    pub languages: Breakdown = .Biggest
+}
+
+pub fn Settings.load() -> Settings needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let path = std.path.join(std.sys.config_dir() ?? return Settings {}, "ghf/config.toml")
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return Settings {} }
+            fail Error { message: "could not read $path: ${kind.message()}" }
+        }
+        Malformed { .. } => fail Error { message: "$path is not text" }
+    }
+    read_settings(text) catch { Error { message, .. } => fail Error { message: "$path: $message" } }
+}
+
+priv fn read_settings(text: str) -> Settings fails { Error } {
+    let settings = Settings {}
+    let found = toml.parse(text) catch { toml.Error { line, msg, .. } => fail Error { message: "line $line: $msg" } }
+    let .Table(entries) = found else { return settings }
+    for entry in entries {
+        match entry.key {
+            "icons" => {
+                let .Bool(wanted) = entry.value else { fail Error { message: "icons takes true or false" } }
+                settings.icons = wanted
+            }
+            "languages" => {
+                settings.languages = match found.get_str("languages") ?? "" {
+                    "biggest" => .Biggest
+                    "all" => .All
+                    "none" => .None
+                    _ => fail Error { message: "languages takes \"biggest\", \"all\" or \"none\"" }
+                }
+            }
+            _ => fail Error { message: "there is no setting called '${entry.key}'" }
+        }
+    }
+    settings
+}
+
+priv fn complaint_about(text: str) -> str {
+    let _ = read_settings(text) catch { Error { message, .. } => return message }
+    ""
+}
+
+test "settings are read, and mistakes in them are named" {
+    assert read_settings("")? == Settings {}
+    assert read_settings("# plain\nicons = false\nlanguages = \"all\"\n")? == Settings { icons: false, languages: .All }
+    assert complaint_about("icons = \"no\"") == "icons takes true or false"
+    assert complaint_about("languages = 3") == "languages takes \"biggest\", \"all\" or \"none\""
+    assert complaint_about("icon = false") == "there is no setting called 'icon'"
+    assert complaint_about("icons = true\nicons").starts_with("line 2: ")
+}
+
+test "settings come from the config folder, and none are needed" {
+    let env = std.sys.EnvMap.from([("HOME", "/home/a"), ("XDG_CONFIG_HOME", "/b")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        assert Settings.load()? == Settings {}
+        std.sys.Fs.make_dir_all("/b/ghf")?
+        std.sys.write_text("/b/ghf/config.toml", "icons = false\n")?
+        assert Settings.load()? == Settings { icons: false }
+    }
+}

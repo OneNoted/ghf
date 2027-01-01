@@ -48,18 +48,7 @@ pub fn Credential.git_header(c: Credential) -> str {
     "Authorization: Basic ${std.enc.base64_str("x-access-token:${c.secret}", .Standard)}"
 }
 
-pub fn encode_ref(name: str) -> str {
-    let out: str = ""
-    for i in 0..name.len() {
-        let c = name.byte(i)
-        if std.text.is_ascii_alnum(c) || is_one_of(c, b"-._~/") {
-            out.push(name[i..i + 1])
-        } else {
-            out.push("%${std.text.ascii_upper_str(std.text.to_hex([c]))}")
-        }
-    }
-    out
-}
+pub fn encode_ref(name: str) -> str { std.enc.percent_encode(name, .Path) }
 
 priv fn call_api(path: str, accept: str, what: str, credential: Option<Credential>) -> Option<str> needs { std.sys.Process, Stop } fails { Error } {
     let input = curl_settings("https://api.github.com$path", accept, credential)

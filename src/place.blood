@@ -141,7 +141,7 @@ pub fn is_generated(text: [u8]) -> bool {
     let from: u64 = 0
     for _ in 0..5 {
         let end = line_end(head, from)
-        if says_generated(head[from..end].clone()) { return true }
+        if says_generated(head[from..end]) { return true }
         from = std.num.min(end + 1, head.len())
     }
     false
